@@ -32,6 +32,7 @@ import {
   designDir,
   cyclesRootDir,
   handbackFile,
+  analystRevisionBriefFile,
 } from "../config/consort-paths.js";
 import { updatePipeline } from "../pipeline/story-pipeline.js";
 import { PHASE_OWNER_KEY } from "./workflow-phase.js";
@@ -211,6 +212,18 @@ function resetBuildStateForReopen(
     cleared.push("../deploy-evidence.json (feature deploy gate)");
   }
 
+  // A stale analyst-revision brief from a PRIOR reopen must not leak into this re-author. Clear it
+  // (backed up); reopenStoryFromRole re-writes a fresh one after this reset when fromRole is the
+  // test-strategist.
+  const arb = analystRevisionBriefFile(consortDir, feature, story);
+  if (fs.existsSync(arb)) {
+    const dest = join(backupDir, ".analyst-revision.md");
+    fs.mkdirSync(dirname(dest), { recursive: true });
+    fs.cpSync(arb, dest);
+    fs.rmSync(arb, { force: true });
+    cleared.push(".analyst-revision.md (stale fan-out brief)");
+  }
+
   // Reset the PIPELINE entry so the derivation re-enters the DESIGN lane for this story. The feature
   // phase is derived from each entry's status + acceptance, so a still-`accepted` entry keeps the
   // feature reading complete and routes to DEPLOY. Clear the entry to a bare `designing` – dropping
@@ -367,7 +380,21 @@ export function reopenStoryFromRole(
   // Deliver the brief to the role the drive resumes at, so it re-authors WITH the diagnosis: the
   // navigator's on-disk spec-defect remedy is AUTO-CARRIED (the operator need not know to paste it),
   // combined with any explicit --reason.
-  writeReopenBrief(consortDir, feature, story, fromRole, combinedReopenBrief(consortDir, feature, story, opts.reason));
+  const brief = combinedReopenBrief(consortDir, feature, story, opts.reason);
+  writeReopenBrief(consortDir, feature, story, fromRole, brief);
+  // The test-strategist's work is a FAN-OUT to per-kind analysts. The role handback (above) reaches
+  // the supervisor but is consumed before it runs the fan-out, so ALSO persist the brief where the
+  // fan-out bin reads it — else the analysts re-author from the unchanged recipe and the reopen never
+  // converges. Durable (cleared on the next reopen's reset); other roles have no fan-out, so skip.
+  if (fromRole === "test-strategist" && brief) {
+    try {
+      const f = analystRevisionBriefFile(consortDir, feature, story);
+      fs.mkdirSync(dirname(f), { recursive: true });
+      fs.writeFileSync(f, brief);
+    } catch {
+      /* best-effort: the brief is observability for the re-author; never fail the reopen on it */
+    }
+  }
   return { backupDir, cleared, dbResyncNeeded: storyHasMigration(consortDir, feature, story) };
 }
 

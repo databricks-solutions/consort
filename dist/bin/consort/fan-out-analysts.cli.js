@@ -6763,6 +6763,7 @@ var storyResolved = (tdd, f, s) => findStoryDir(tdd, f, s) ?? storyDir(tdd, f, s
 var storyJson = (tdd, f, s) => join3(storyResolved(tdd, f, s), "story.json");
 var acsDir = (tdd, f, s) => join3(storyResolved(tdd, f, s), "acs");
 var acJson = (tdd, f, s, ac) => join3(acsDir(tdd, f, s), `${ac}.json`);
+var analystRevisionBriefFile = (tdd, f, s) => join3(storyResolved(tdd, f, s), ".analyst-revision.md");
 function findFeatureDir(tdd, featureId) {
   const root = featuresDir(tdd);
   if (!fs.existsSync(root)) return void 0;
@@ -6961,10 +6962,14 @@ function exactAcIdsClause(storyAcs, loc) {
   const files = storyAcs.map((a) => join5(acsDir(loc.consortDir, loc.featureId, loc.story), `${a}.json`));
   return ` This story's EXACT acceptance-criterion ids are: ${storyAcs.join(", ")}. READ each AC from its own file (${files.join(", ")}) \u2014 the acs/ directory is NOT listable with the Read tool, so do NOT try to enumerate it and do NOT infer ac_ids from architecture.json realized_by. Tag every item's "ac_id" with one of the ids above COPIED VERBATIM \u2014 never abbreviate or truncate (e.g. "${storyAcs[0]}" is right; its leading "AC<n>" token alone is WRONG).`;
 }
-function buildKindAnalystPrompt(entry, loc, storyAcs, targetAcs) {
+function buildKindAnalystPrompt(entry, loc, storyAcs, targetAcs, revisionBrief) {
   const inputs = entry.inputs.flatMap((i) => analystInputPaths(i, loc));
   const scope = targetAcs && targetAcs.length > 0 ? ` SCOPE: author items ONLY for these AC id(s): ${targetAcs.join(", ")} \u2014 the story's other ACs are already covered + preserved, so emit NOTHING for them.` : "";
-  return `${leverPreamble(entry)}You are analyzing story ${loc.story} of feature ${loc.featureId}.${scope}${exactAcIdsClause(storyAcs, loc)} Read your inputs from disk: ${inputs.join(", ")}.
+  const brief = revisionBrief && revisionBrief.trim() ? `HUMAN REVISION CONSTRAINT (this story was reopened to re-author its test list \u2014 HONOR THIS OVER ANY DEFAULT RECIPE BELOW, and do NOT re-emit the items it asks you to change):
+${revisionBrief.trim()}
+
+` : "";
+  return `${brief}${leverPreamble(entry)}You are analyzing story ${loc.story} of feature ${loc.featureId}.${scope}${exactAcIdsClause(storyAcs, loc)} Read your inputs from disk: ${inputs.join(", ")}.
 
 ${entry.focusPrompt}` + analystSelfCheckDirective(loc, `${entry.kind}-analyst`, false) + analystLoggingDirective(loc, `${entry.kind} analyst`);
 }
@@ -7141,13 +7146,20 @@ async function main() {
   }
   const scoped = preserved.length > 0;
   const targetAcs = scoped ? uncoveredAcs(preserved, storyAcs) : storyAcs;
+  let revisionBrief;
+  try {
+    const bf = analystRevisionBriefFile(consortDir, featureId, story);
+    if (existsSync4(bf)) revisionBrief = readFileSync4(bf, "utf8");
+  } catch {
+  }
+  if (revisionBrief) say(`[fan-out] applying the reopen revision brief to every analyst prompt`);
   say(
     scoped ? `[fan-out] SCOPED re-derive of ${targetAcs.join(", ") || "(none)"} \u2014 preserving ${preserved.length} item(s) + their ids` : `[fan-out] full derive (all ${storyAcs.length} AC(s))`
   );
   const fanOutOnce = async () => {
     const aStart = Date.now();
     const slices = await Promise.all(
-      analysts.map(async (a) => ({ kind: a.kind, items: await runAnalystWithRetry(a.kind, buildKindAnalystPrompt(a, loc, storyAcs, scoped ? targetAcs : void 0), a.model, projectDir, say) }))
+      analysts.map(async (a) => ({ kind: a.kind, items: await runAnalystWithRetry(a.kind, buildKindAnalystPrompt(a, loc, storyAcs, scoped ? targetAcs : void 0, revisionBrief), a.model, projectDir, say) }))
     );
     say(`[fan-out] analyst phase (parallel, ${analysts.length}) ${secs(Date.now() - aStart)} \u2014 slices: ${slices.map((s) => `${s.kind}=${s.items.length}`).join(", ")}`);
     const assembled = assembleSlices(slices, startId, storyAcs);

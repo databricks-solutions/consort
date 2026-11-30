@@ -6693,6 +6693,7 @@ var storyJson = (tdd, f, s) => (0, import_node_path.join)(storyResolved(tdd, f, 
 var acsDir = (tdd, f, s) => (0, import_node_path.join)(storyResolved(tdd, f, s), "acs");
 var storyTestListJson = (tdd, f, s) => (0, import_node_path.join)(storyResolved(tdd, f, s), "test-list-per-story.json");
 var storyPlanJson = (tdd, f, s) => (0, import_node_path.join)(storyResolved(tdd, f, s), "plan.json");
+var analystRevisionBriefFile = (tdd, f, s) => (0, import_node_path.join)(storyResolved(tdd, f, s), ".analyst-revision.md");
 var reflectVerdictJson = (tdd, f, s) => (0, import_node_path.join)(storyResolved(tdd, f, s), "reflect-verdict.json");
 var handbackFile = (tdd, f, role, story) => (0, import_node_path.join)(featureDir(tdd, f), ".handback", `${role}${story ? `.${story}` : ""}.md`);
 var cycleDir = (tdd, f, s, ac) => (0, import_node_path.join)(cyclesRootDir(tdd), f, s, ac);
@@ -7136,6 +7137,14 @@ function resetBuildStateForReopen(consortDir, feature, story, backupDir, cleared
     fs4.rmSync(fde, { force: true });
     cleared.push("../deploy-evidence.json (feature deploy gate)");
   }
+  const arb = analystRevisionBriefFile(consortDir, feature, story);
+  if (fs4.existsSync(arb)) {
+    const dest = (0, import_node_path4.join)(backupDir, ".analyst-revision.md");
+    fs4.mkdirSync((0, import_node_path4.dirname)(dest), { recursive: true });
+    fs4.cpSync(arb, dest);
+    fs4.rmSync(arb, { force: true });
+    cleared.push(".analyst-revision.md (stale fan-out brief)");
+  }
   try {
     let didClear = false;
     updatePipeline(consortDir, feature, (pipeline) => {
@@ -7236,7 +7245,16 @@ function reopenStoryFromRole(consortDir, feature, story, fromRole, opts = {}) {
   }
   clearFile(storyPlanJson(consortDir, feature, story), "plan.json (design-spec)", "plan.json");
   resetBuildStateForReopen(consortDir, feature, story, backupDir, cleared);
-  writeReopenBrief(consortDir, feature, story, fromRole, combinedReopenBrief(consortDir, feature, story, opts.reason));
+  const brief = combinedReopenBrief(consortDir, feature, story, opts.reason);
+  writeReopenBrief(consortDir, feature, story, fromRole, brief);
+  if (fromRole === "test-strategist" && brief) {
+    try {
+      const f = analystRevisionBriefFile(consortDir, feature, story);
+      fs4.mkdirSync((0, import_node_path4.dirname)(f), { recursive: true });
+      fs4.writeFileSync(f, brief);
+    } catch {
+    }
+  }
   return { backupDir, cleared, dbResyncNeeded: storyHasMigration(consortDir, feature, story) };
 }
 function stripArchitecturalNotes(consortDir, feature, story, backupDir, cleared) {

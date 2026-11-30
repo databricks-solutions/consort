@@ -15,7 +15,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveProjectSettings } from "../../consort/config/consort-config-file.js";
-import { resolveConsortDir, featureTestListJson, storyAcIds, readAcLayer, readAcArchitecturalNotes, dbDesignJson } from "../../consort/config/consort-paths.js";
+import { resolveConsortDir, featureTestListJson, storyAcIds, readAcLayer, readAcArchitecturalNotes, dbDesignJson, analystRevisionBriefFile } from "../../consort/config/consort-paths.js";
 import { enabledAnalysts } from "../../consort/test-list/test-analyst-catalogue.js";
 import {
   analystOrderedJson,
@@ -176,6 +176,19 @@ async function main(): Promise<number> {
   }
   const scoped = preserved.length > 0;
   const targetAcs = scoped ? uncoveredAcs(preserved as Array<{ ac_id?: unknown }>, storyAcs) : storyAcs;
+
+  // A reopen-to-test-strategist left the human's revision constraint here (durable, survives the
+  // one-shot role handback the supervisor already consumed). Thread it into EVERY analyst's prompt so
+  // the re-author reaches the workers, not just the supervisor — the gap that made a reopen re-emit
+  // the unchanged recipe. Absent on a first authoring / a non-reopen revise.
+  let revisionBrief: string | undefined;
+  try {
+    const bf = analystRevisionBriefFile(consortDir, featureId, story);
+    if (existsSync(bf)) revisionBrief = readFileSync(bf, "utf8");
+  } catch {
+    /* no brief → analysts author from the recipe as usual */
+  }
+  if (revisionBrief) say(`[fan-out] applying the reopen revision brief to every analyst prompt`);
   say(
     scoped
       ? `[fan-out] SCOPED re-derive of ${targetAcs.join(", ") || "(none)"} — preserving ${preserved.length} item(s) + their ids`
@@ -196,7 +209,7 @@ async function main(): Promise<number> {
   const fanOutOnce = async (): Promise<unknown[]> => {
     const aStart = Date.now();
     const slices = await Promise.all(
-      analysts.map(async (a) => ({ kind: a.kind, items: await runAnalystWithRetry(a.kind, buildKindAnalystPrompt(a, loc, storyAcs, scoped ? targetAcs : undefined), a.model, projectDir, say) })),
+      analysts.map(async (a) => ({ kind: a.kind, items: await runAnalystWithRetry(a.kind, buildKindAnalystPrompt(a, loc, storyAcs, scoped ? targetAcs : undefined, revisionBrief), a.model, projectDir, say) })),
     );
     // The parallel analyst phase's wall-clock = the SLOWEST analyst (incl. its retry). The per-analyst
     // "ok in Ns" lines above attribute WHICH one; this line is the phase total.

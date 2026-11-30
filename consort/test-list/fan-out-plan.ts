@@ -144,16 +144,22 @@ export function exactAcIdsClause(storyAcs: string[], loc: FanOutLoc): string {
 
 /** The full prompt for one KIND analyst: levers + story scope + the EXACT AC ids/files + the input paths
  *  + its focusPrompt (which already carries the unordered SLICE_CONTRACT). On a SCOPED re-derive,
- *  `targetAcs` limits authoring to just those ACs (the rest are already covered + preserved). */
-export function buildKindAnalystPrompt(entry: TestAnalystCatalogueEntry, loc: FanOutLoc, storyAcs: string[], targetAcs?: string[]): string {
+ *  `targetAcs` limits authoring to just those ACs (the rest are already covered + preserved).
+ *  `revisionBrief` (a reopen's human revision constraint, read from the durable per-story brief) is
+ *  prepended, binding over the default recipe — so a reopened re-author reaches the ANALYST, not just
+ *  the supervisor, and the fan-out does not re-emit the very items the human asked to change. */
+export function buildKindAnalystPrompt(entry: TestAnalystCatalogueEntry, loc: FanOutLoc, storyAcs: string[], targetAcs?: string[], revisionBrief?: string): string {
   const inputs = entry.inputs.flatMap((i) => analystInputPaths(i, loc));
   const scope =
     targetAcs && targetAcs.length > 0
       ? ` SCOPE: author items ONLY for these AC id(s): ${targetAcs.join(", ")} — the story's other ACs ` +
         `are already covered + preserved, so emit NOTHING for them.`
       : "";
+  const brief = revisionBrief && revisionBrief.trim()
+    ? `HUMAN REVISION CONSTRAINT (this story was reopened to re-author its test list — HONOR THIS OVER ANY DEFAULT RECIPE BELOW, and do NOT re-emit the items it asks you to change):\n${revisionBrief.trim()}\n\n`
+    : "";
   return (
-    `${leverPreamble(entry)}You are analyzing story ${loc.story} of feature ${loc.featureId}.${scope}` +
+    `${brief}${leverPreamble(entry)}You are analyzing story ${loc.story} of feature ${loc.featureId}.${scope}` +
     `${exactAcIdsClause(storyAcs, loc)} ` +
     `Read your inputs from disk: ${inputs.join(", ")}.\n\n${entry.focusPrompt}` +
     analystSelfCheckDirective(loc, `${entry.kind}-analyst`, false) +

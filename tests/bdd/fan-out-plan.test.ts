@@ -220,6 +220,17 @@ describe("fan-out-plan — prompt builders", () => {
     expect(buildKindAnalystPrompt(TEST_ANALYST_CATALOGUE.behavior!, loc, ACS)).not.toContain("SCOPE: author items ONLY");
   });
 
+  it("a reopen REVISION BRIEF is PREPENDED to the analyst prompt, binding over the recipe (F2)", () => {
+    const brief = "Author AC3 as component tests only; drop the empty-state e2e.";
+    const p = buildKindAnalystPrompt(TEST_ANALYST_CATALOGUE.behavior!, loc, ACS, undefined, brief);
+    expect(p).toContain("HUMAN REVISION CONSTRAINT");
+    expect(p).toContain(brief);
+    expect(p.indexOf("HUMAN REVISION CONSTRAINT")).toBeLessThan(p.indexOf(TEST_ANALYST_CATALOGUE.behavior!.focusPrompt.slice(0, 40))); // prepended, before the recipe
+    // no brief → no constraint preamble
+    expect(buildKindAnalystPrompt(TEST_ANALYST_CATALOGUE.behavior!, loc, ACS)).not.toContain("HUMAN REVISION CONSTRAINT");
+    expect(buildKindAnalystPrompt(TEST_ANALYST_CATALOGUE.behavior!, loc, ACS, undefined, "   ")).not.toContain("HUMAN REVISION CONSTRAINT");
+  });
+
   it("the kind-analyst prompt carries the logging directive (consort-log) so the fan-out is observable", () => {
     const kind = buildKindAnalystPrompt(TEST_ANALYST_CATALOGUE.behavior!, loc, ACS);
     expect(kind).toMatch(/OBSERVABILITY \(REQUIRED\)/);

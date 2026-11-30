@@ -215,6 +215,12 @@ export const acJson = (tdd: string, f: string, s: string, ac: string): string =>
 export const storyTestListJson = (tdd: string, f: string, s: string): string =>
   join(storyResolved(tdd, f, s), "test-list-per-story.json");
 export const storyPlanJson = (tdd: string, f: string, s: string): string => join(storyResolved(tdd, f, s), "plan.json");
+/** A durable per-story revision brief the fan-out analysts read. The reopen-to-test-strategist writes
+ *  the human's revision constraint here (NOT only to the one-shot role handback, which is consumed +
+ *  deleted before the test-strategist runs the fan-out), so the per-kind analysts — not just the
+ *  supervisor — re-author WITH the constraint. Cleared on the next reopen's reset; absent otherwise. */
+export const analystRevisionBriefFile = (tdd: string, f: string, s: string): string =>
+  join(storyResolved(tdd, f, s), ".analyst-revision.md");
 /** Per-story IA coverage marker (the IA analogue of per-AC architectural_notes):
  *  written when a story's surfaces have been reconciled into ia.md — by a live
  *  ux-designer `ia` turn (a feature's first UI story) or deterministically by

@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync
 import { tmpdir } from "os";
 import { join } from "path";
 import { reopenStoryForRedesign, reopenStoryFromRole } from "../../consort/gates/reopen-story";
-import { storyAcIds, handbackFile } from "../../consort/config/consort-paths";
+import { storyAcIds, handbackFile, analystRevisionBriefFile } from "../../consort/config/consort-paths";
 
 let tdd: string;
 beforeEach(() => {
@@ -157,6 +157,29 @@ describe("reopenStoryForRedesign", () => {
       expect(body).toContain("REOPEN RE-AUTHOR BRIEF (test-strategist)");
       expect(body).toContain("SPEC-DEFECT for AC1-a");
       expect(body).toContain("Re-author T45 as a Vitest component test");
+    });
+
+    it("writes the DURABLE analyst-revision brief on a test-strategist reopen (so the FAN-OUT analysts get it, not just the supervisor — F2)", () => {
+      seedFullyDesigned();
+      reopenStoryFromRole(tdd, F, S, "test-strategist", { now: () => new Date("2026-11-30T00:00:00Z"), reason: "author AC3 as component tests only; drop the empty-state e2e" });
+      const brief = analystRevisionBriefFile(tdd, F, S);
+      expect(existsSync(brief), "the fan-out reads this durable brief, not the one-shot handback").toBe(true);
+      expect(readFileSync(brief, "utf8")).toContain("author AC3 as component tests only");
+    });
+
+    it("a FRESH test-strategist reopen REPLACES a stale analyst brief (reset clears it first)", () => {
+      seedFullyDesigned();
+      write(`features/${F}/stories/${S}/.analyst-revision.md`, "STALE prior brief");
+      reopenStoryFromRole(tdd, F, S, "test-strategist", { now: () => new Date("2026-11-30T00:00:00Z"), reason: "NEW constraint this reopen" });
+      const body = readFileSync(analystRevisionBriefFile(tdd, F, S), "utf8");
+      expect(body).toContain("NEW constraint this reopen");
+      expect(body).not.toContain("STALE prior brief");
+    });
+
+    it("does NOT write the analyst brief on a non-test-strategist reopen (only the test-strategist fans out)", () => {
+      seedFullyDesigned();
+      reopenStoryFromRole(tdd, F, S, "dba", { now: () => new Date("2026-11-30T00:00:00Z"), reason: "schema change" });
+      expect(existsSync(analystRevisionBriefFile(tdd, F, S))).toBe(false);
     });
 
     it("COMBINES the auto-carried remedy with an explicit --reason when both are present", () => {
