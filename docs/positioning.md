@@ -115,6 +115,15 @@ an agent can set either aside. Consort puts routing, gates, and test immutabilit
 deterministic state machine the agent cannot edit, and grounds "green" in a real database run.
 See the table above.
 
+**What does Consort add over Neon's GitHub + Vercel branch previews, MCP database tools, or the Databricks app builder?**
+Those give you the *pieces* — a branch per PR, a database tool an agent can call, a scaffolded app. Consort is the *loop that governs them*: a deterministic state machine that routes spec → design → test → build → deploy, holds tests immutable, and defines "green" as a real runner passing against an ephemeral branch. A branch-preview integration provisions a branch; it does not stop an agent from editing the test to make it pass, or gate a merge on a real database run. Consort uses the Lakebase branch as the verification substrate inside that governed loop — the integration is a prerequisite, not the method.
+
+**Does every app need Postgres? Where does Consort fit, and where doesn't it?**
+No. Consort is for building a **transactional application backend** on a relational schema — if the work has no owned OLTP schema (a static site, a pure analytics/BI surface, a stateless function), it is not the tool. Within that fit it stays modular: the deploy target is open (local, Databricks Apps, or your own host) with enterprise-sane defaults, and the language/migration toolchain is your choice (see below). It assumes Postgres because the verification model — an ephemeral copy-on-write branch you can test against and throw away — is what Lakebase Postgres provides.
+
+**Who owns the schema — Consort, or my migration tools?**
+Your repository does. The schema is your application's own relational schema, evolved by **your** migration tool (Alembic, Flyway, Liquibase) committed to your repo — Consort runs those migrations, it does not invent a schema format or hold the source of truth. Lakebase branches are throwaway *environments* to run and verify those migrations against; the durable definition lives in your migrations, in git, under normal review.
+
 **What editors and clients does Consort work with?**
 It is terminal-first and works with Claude Code, and it detects and launches into any
 VS Code-compatible IDE (VS Code, Cursor, and others), offering to open the project and its

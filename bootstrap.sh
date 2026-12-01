@@ -152,6 +152,27 @@ java_raw()     { { java -version 2>&1; } || true; }
 java_works()   { printf '%s' "$1" | grep -qiE 'version|openjdk'; }
 java_version() { printf '%s' "$1" | sed -nE 's/.*"([0-9][^"]*)".*/\1/p' | head -1; }
 
+# What this is + what it will download — printed FIRST, so you are not dropped into
+# a bare prerequisite scan with no account of the tool or the installs (direct
+# onboarding feedback: say what Consort is and what the setup needs, up front).
+cat <<EOF
+${BLUE}Consort${NC} — a spec-first, test-driven agent toolkit for building applications on a real
+Lakebase database (Databricks' serverless Postgres, not the Delta lakehouse). It drives AI
+role-agents through a spec/design lane and a TDD build lane against a live copy-on-write
+database branch, with human approval gates. You run it from your terminal via Claude Code
+or GitHub Copilot.
+
+This one-time setup CHECKS your machine and OFFERS to install what's missing — nothing is
+installed without your OK (or pass --yes to auto-install, --check-only to just report):
+  • Node 20+ and Python 3.10+          — required
+  • GitHub CLI + Databricks CLI        — required (you authenticate these yourself)
+  • JDK 17+, uv, Unity Gateway         — optional; only some project types/paths need them
+  • the Consort plugin for your coding agent, and a one-time toolkit download (cached)
+
+No database is touched here — you choose a Lakebase workspace later, at /consort:start.
+EOF
+echo
+
 echo -e "${BLUE}consort bootstrap: checking prerequisites${NC}"
 echo
 

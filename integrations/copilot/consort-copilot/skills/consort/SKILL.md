@@ -275,6 +275,8 @@ foreground watch; Copilot has no Monitor tool, so repeat the poll until the pid 
 ./scripts/lk consort-watch --since 0 --pid <pid>                                 # relay live; repeat with the printed cursor
 ```
 
+**NARRATION DISCIPLINE — one line per CONFIRMED event, never speculation.** Relay only what a signal states, and only once: a NEW `consort-watch` transition (one line, e.g. `[architect] estimate done`), a gate read from `consort-next`, or the pid gone. A poll that shows nothing new ⇒ say NOTHING and poll again — never re-announce "running" / "approaching the gate" / "I'll surface it when it lands" a second time. Those phrases are SPECULATION unless a transition or `consort-next` literally states them — do not narrate progress you have not read from a signal (no "the design lane is working through its roles", no "the test list opened"). `drive-live.log` REPLAYS the whole run from the top, so a marker you ALREADY passed is NOT a new event — never re-report it, and never read a replayed old gate line as a fresh stop ("stale replay" churn). A paragraph of status, or the same status twice, IS the defect: emit one verified line, else stay quiet and poll.
+
 **Gate authority (verbatim from `/consort:start` — do NOT weaken it):** `consort-watch` / `drive-live.log`
 are NARRATION ONLY, never your gate or completion authority. Decide the two real questions only from
 authoritative sources — **did the drive stop?** ⇒ its `--pid` is gone; **is a human needed?** ⇒ run
@@ -290,6 +292,15 @@ promote), STOP, present the artifacts + the decision, and approve / modify / rej
 Then loop back to Step 3 for the next action until the feature (or sprint) is done. NEVER accept a gate
 without surfacing it, and KEEP RELAYING the detached drive (consort-watch / re-check `consort-next`) so a
 park is never silent — a drive that exited at a gate is waiting on the human, not done.
+
+**GATE ORIENTATION — orient a first-time user at each NEW gate TYPE, then get terse (progressive disclosure).**
+The `hil_prompt` states the decision; it is not an explanation. The FIRST time a given gate type appears in
+this project (intake / plan / spec / architecture / test-list / acceptance / deploy / promote), precede the
+prompt with ONE plain line: what just happened, what this gate decides, and what the choices do — e.g. *"The
+Spec Author proposed 4 features and the Architect sized them. This is the backlog gate — you pick which enter
+the sprint: approve all, drop some, or edit."* On every LATER gate of that same type, drop the orientation and
+surface just the prompt + choices. Teach once, then stay out of the way; a sentence or two, never the whole
+workflow.
 
 **Working-software gates (`acceptance` / `deploy`) — SERVE THE APP; do NOT hand-wave.** At a per-story
 `acceptance` gate (the story's experiment is built + merged to the feature branch) or the feature `deploy`
