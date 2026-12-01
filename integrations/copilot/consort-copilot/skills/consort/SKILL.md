@@ -268,12 +268,25 @@ ignores unknown flags, so a stray `--target` would quietly do nothing. A feature
 phase (`--only design|build|deploy`) — a bare `--feature` is refused.
 These CLIs are what Claude's scaffolded slash commands wrap, so invoke **the CLIs they wrap** directly
 (`./scripts/lk consort-drive` / `consort-next`) rather than any `/sprint`-style command. Launch a long
-phase **detached** and relay it with poll-once `consort-watch --since <cursor>` (never a blocking
-foreground watch; Copilot has no Monitor tool, so repeat the poll until the pid is gone):
+phase **detached**, then WAIT for it with ONE blocking `consort-watch --monitor` call — this is YOUR
+equivalent of Claude's Monitor tool (you have no Monitor tool, so you run the blocking watch yourself, in
+the foreground):
 ```bash
-./scripts/lk consort-drive --feature <F> --only build --detach   # returns pid + watch cmd (build takes no target)
-./scripts/lk consort-watch --since 0 --pid <pid>                                 # relay live; repeat with the printed cursor
+./scripts/lk consort-drive --feature <F> --only build --detach   # returns the drive pid (build takes no target)
+./scripts/lk consort-watch --monitor --pid <pid>                 # BLOCKS, streaming each step, and returns the INSTANT the drive stops
 ```
+`--monitor` does NOT return immediately: it blocks, follows the drive across its mid-turn silences and
+turn-by-turn re-runs, and the moment the drive stops it prints `[consort-watch] DRIVE STOPPED – <summary>`
+(plus `HUMAN NEEDED: <prompt> – run: <enact>` at a gate) and exits — so your single tool call naturally
+returns AT the gate and you keep going. **This is the fix for "the drive just sits there with no response at
+a gate."** Do NOT instead relay with a `--since <cursor>` poll in a loop: `--since` returns at once, so a
+"keep polling until the pid is gone" instruction makes you stop after one call and sit idle until the human
+prods you — the exact failure. The blocking `--monitor` call is what keeps you moving without a prod. If that
+call is ever interrupted BEFORE it prints `DRIVE STOPPED` (e.g. your own tool timeout kills the watch), the
+drive is DETACHED and still running — just run the SAME `--monitor` command again; it re-attaches and catches
+up. NEVER read a killed/timed-out watch call as the drive having stopped (that is decided ONLY by
+`DRIVE STOPPED` / the `--pid` being gone / `consort-next`). A one-shot `consort-watch --since <cursor> --pid
+<pid>` is fine for an occasional status peek, but the blocking `--monitor` is the relay.
 
 **NARRATION DISCIPLINE — one line per CONFIRMED event, never speculation.** Relay only what a signal states, and only once: a NEW `consort-watch` transition (one line, e.g. `[architect] estimate done`), a gate read from `consort-next`, or the pid gone. A poll that shows nothing new ⇒ say NOTHING and poll again — never re-announce "running" / "approaching the gate" / "I'll surface it when it lands" a second time. Those phrases are SPECULATION unless a transition or `consort-next` literally states them — do not narrate progress you have not read from a signal (no "the design lane is working through its roles", no "the test list opened"). `drive-live.log` REPLAYS the whole run from the top, so a marker you ALREADY passed is NOT a new event — never re-report it, and never read a replayed old gate line as a fresh stop ("stale replay" churn). A paragraph of status, or the same status twice, IS the defect: emit one verified line, else stay quiet and poll.
 
@@ -281,7 +294,11 @@ foreground watch; Copilot has no Monitor tool, so repeat the poll until the pid 
 are NARRATION ONLY, never your gate or completion authority. Decide the two real questions only from
 authoritative sources — **did the drive stop?** ⇒ its `--pid` is gone; **is a human needed?** ⇒ run
 `consort-next` (reads `.consort/next.json`). Its **`awaiting_human` is the SOLE gate signal** — `true` ⇒
-surface the decision to the human at once (use the non-`resume` option's `hil_prompt` + `enact`); `false` ⇒
+surface the decision to the human at once: **on the FIRST gate of a given type this project, you MUST precede
+the `hil_prompt` with one plain orientation line** (what just happened, what this gate decides, what the
+choices do — the GATE ORIENTATION rule below is not optional and not just reference; apply it HERE at the
+moment you surface), then present the non-`resume` option's `hil_prompt` + `enact`; on a LATER gate of that
+same type, drop the orientation and present just the prompt + `enact`. `false` ⇒
 resume the drive. Do NOT gate on `primary_action.kind` / `state.open_gates` — the planning backlog pause is
 an `invoke-role` with empty `open_gates`, so those miss it.
 

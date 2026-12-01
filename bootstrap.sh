@@ -453,10 +453,20 @@ if [ -n "$COPILOT_CLI" ]; then
       echo -e "  ${YELLOW}!${NC} Consort Copilot plugin not installed (re-run without --check-only to install it)"
     fi
   elif confirm "Install the Consort plugin for GitHub Copilot CLI (from the marketplace)?"; then
-    # Add-or-refresh the Consort marketplace, then install the plugin from it.
+    # Add-or-refresh the Consort marketplace so install/update sees the newest version.
     $COPILOT_CLI plugin marketplace add databricks-solutions/consort >/dev/null 2>&1 \
       || $COPILOT_CLI plugin marketplace update databricks-solutions >/dev/null 2>&1 || true
-    if $COPILOT_CLI plugin install consort@databricks-solutions; then
+    if $COPILOT_CLI plugin list 2>/dev/null | grep -qi consort; then
+      # Already installed: `plugin install` does NOT upgrade in place, so a re-run of
+      # bootstrap would otherwise leave an older plugin (a stale cached skill/agents)
+      # as-is. `plugin update` fetches + installs the latest for a previously-installed
+      # plugin — this is what moves it forward (mirrors the Claude block above).
+      if $COPILOT_CLI plugin update consort@databricks-solutions; then
+        echo -e "  ${GREEN}✓${NC} Consort Copilot plugin updated to the latest release"
+      else
+        echo -e "  ${YELLOW}!${NC} Copilot plugin update failed. Retry: $COPILOT_CLI plugin update consort@databricks-solutions"
+      fi
+    elif $COPILOT_CLI plugin install consort@databricks-solutions; then
       echo -e "  ${GREEN}✓${NC} Consort Copilot plugin installed"
     else
       echo -e "  ${YELLOW}!${NC} Copilot plugin install failed. Retry: $COPILOT_HINT"

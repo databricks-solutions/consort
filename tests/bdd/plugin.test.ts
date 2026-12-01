@@ -46,11 +46,22 @@ describe("plugin manifest (.claude-plugin/plugin.json)", () => {
   // means content moves (e.g. an agent-def bugfix) but the updater sees no
   // version change and refuses to refresh. Enforce the sync so every release
   // that bumps package.json also bumps the plugin manifests.
-  it("version matches package.json (so `claude plugin update` refreshes on release)", () => {
+  //
+  // This guards the Claude plugin (.claude-plugin), the Cursor plugin
+  // (.cursor-plugin), AND the GitHub Copilot plugin
+  // (integrations/copilot/consort-copilot/plugin.json). The Copilot manifest was
+  // NOT guarded before and silently froze at 0.4.54 across the 0.4.55-0.4.58
+  // cuts, so `copilot plugin update` (which, like `claude plugin update`,
+  // compares versions) saw no change and never refreshed the installed
+  // coordinator skill — the Copilot executor ran a stale SKILL.md. All three
+  // manifests must advance together on every release.
+  it("version matches package.json (so `claude`/`copilot plugin update` refreshes on release)", () => {
     const pkgVersion = readJson("package.json").version;
     expect(manifest.version).toBe(pkgVersion);
     const cursor = readJson(".cursor-plugin/plugin.json");
     expect(cursor.version).toBe(pkgVersion);
+    const copilot = readJson("integrations/copilot/consort-copilot/plugin.json");
+    expect(copilot.version).toBe(pkgVersion);
   });
 });
 

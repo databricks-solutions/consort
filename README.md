@@ -160,7 +160,7 @@ copilot plugin install consort@databricks-solutions
 # (use `gh copilot …` if you run Copilot as the gh extension)
 ```
 
-The bootstrap in [step 0](#getting-started) does this for you when a Copilot CLI is present (it works over `curl|bash` — Copilot fetches the plugin from the repo, no checkout or npm needed). After a new release, pick it up with `copilot plugin marketplace update databricks-solutions && copilot plugin install consort@databricks-solutions`.
+The bootstrap in [step 0](#getting-started) does this for you when a Copilot CLI is present (it works over `curl|bash` — Copilot fetches the plugin from the repo, no checkout or npm needed). After a new release, pick it up with `copilot plugin marketplace update databricks-solutions && copilot plugin update consort@databricks-solutions` — once the plugin is installed, use `plugin update` (not `plugin install`, which does not upgrade in place), so the coordinator skill + agents are refreshed from the new release rather than left on the cached older copy.
 
 **Create a project on the Copilot executor.** Pass `--executor copilot` at creation. It is persisted to `.lakebase/consort-config.json` (`project.executor`) as the single source of truth and is fixed for the life of the project (default: `claude`):
 
