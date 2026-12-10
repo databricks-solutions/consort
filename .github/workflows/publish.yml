@@ -1,0 +1,53 @@
+name: Publish to npm
+
+# Continuous delivery: on a `v*` tag push, build the release artifact and publish
+# the package to the public npm registry. This is the automated replacement for the
+# manual off-VPN `npm publish` step.
+#
+# GATED ON CUTOVER: GitHub Actions do not run on the databricks-solutions org, so this
+# workflow only becomes live once the repo is transferred to an Actions-enabled org
+# (databrickslabs). Until then it is authored-and-ready, not executing.
+#
+# Secret required: NPM_TOKEN (an npm automation token with publish rights to the
+# package's scope). No other secrets are introduced here.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Install dependencies
+        run: npm install --ignore-scripts
+
+      - name: Guard - tag must equal package.json version
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          PKG="$(node -p "require('./package.json').version")"
+          if [ "$TAG" != "$PKG" ]; then
+            echo "Tag v$TAG does not match package.json version $PKG. Refusing to publish." >&2
+            exit 1
+          fi
+          echo "Publishing version $PKG."
+
+      - name: Build release artifact
+        run: npm run build:release
+
+      - name: Publish
+        run: npm publish --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
