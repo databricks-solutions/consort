@@ -1,0 +1,56 @@
+site_name: Consort
+site_description: A spec-first, test-driven SDLC framework for building transactional applications on Lakebase.
+site_url: https://databrickslabs.github.io/consort/
+repo_url: https://github.com/databrickslabs/consort
+repo_name: databrickslabs/consort
+edit_uri: ""
+
+theme:
+  name: material
+  logo: logo/consort-lockup.svg
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.tracking
+    - content.code.copy
+    - toc.follow
+
+markdown_extensions:
+  - admonition
+  - tables
+  - pymdownx.details
+  - pymdownx.superfences
+  - toc:
+      permalink: true
+
+# The docs/ directory also holds repo-internal material (design notes, dev runbooks,
+# plans) that is not part of the published site. Exclude it so a --strict build does
+# not warn on pages outside the nav.
+exclude_docs: |
+  design/
+  dev/
+  runbooks/
+  plans/
+  f6-s3-optimization-results.md
+  start-process-improvement-plan.md
+
+nav:
+  - Home: index.md
+  - Getting started: getting-started.md
+  - How it works: how-it-works.md
+  - The workflow and gates: workflow.md
+  - Deploy targets: deploy-targets.md
+  - Positioning: positioning.md
+  - Compatibility: compatibility.md
+  - CI and test strategy: ci-strategy.md
