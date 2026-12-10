@@ -179,7 +179,7 @@
     "@databricks-solutions/lakebase-scm-utils": "0.3.20",
     "@databricks/appkit": "^0.38.1",
     "@databricks/lakebase": "^0.4.0",
-    "adm-zip": "^0.5.16",
+    "adm-zip": "^0.6.1",
     "find-java-home": "^2.0.0",
     "octokit": "^4.0.0",
     "pg": "^8.20.0",
