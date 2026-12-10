@@ -36,7 +36,7 @@ import { recordTurn, seedRecorderBaseline, recordCorrespondence, recordRoutingDe
 import { readAgentLog } from "../../consort/logging/agent-log.js";
 import { recordBuildTurn, nextBuildTurnNumber } from "../../consort/pipeline/record-build.js";
 import { commitExperimentCode, ProtectedBranchCommitError, isAuthExpiredSummary } from "../../consort/pipeline/cycle-record.js";
-import { runDriver, driverBoundOptions, ProtocolViolationError, UnexpectedCallbackError, type DriveEffects, type DriverBound, type RunDriverResult, type RunDriverOptions } from "../../consort/orchestrator/drive/orchestrator-run.js";
+import { runDriver, driverBoundOptions, ProtocolViolationError, UnexpectedCallbackError, type DriveEffects, type DriverBound, type RunDriverResult } from "../../consort/orchestrator/drive/orchestrator-run.js";
 import type { DriveState } from "../../consort/orchestrator/workflow/workflow-vocabulary.js";
 import { writeEscalation } from "../../consort/gates/escalation.js";
 import { resyncOffTreeStampIfPresent, defaultRunVerify } from "../../consort/deploy/deploy.js";
@@ -51,6 +51,7 @@ import {
   type PauseMilestone,
   type WorkflowAction,
 } from "../../consort/orchestrator/drive/orchestrator-drive.js";
+import { gatedStopWhen, pendingGateOf, pendingInputOf, stepResultOf } from "../../consort/orchestrator/drive/drive-decisions.js";
 import {
   buildDriveEffects,
   commandsForAction,
@@ -66,7 +67,6 @@ import {
   syncBacklog,
   deriveSprintPlanningState,
   type SprintEffects,
-  type DriveStepResult,
 } from "../../consort/intake/orchestrator-sprint.js";
 import { resolveConsortSettings, applyProjectOverrides } from "../../consort/orchestrator/settings/project-settings.js";
 import { describeAction, approveHint, makeOnAction, parkedGateSurfacedEvent, gateAlreadySurfaced } from "../../consort/logging/orchestrator-logging.js";
@@ -526,39 +526,8 @@ function withTurnRecording(inner: DriveEffects, cfg: DriveEffectsConfig): DriveE
 
 /** Compose a phase bound's stopWhen with the interactive gate stop: in
  *  interactive mode the driver also halts at each HITL gate for the human. */
-function gatedStopWhen(
-  base: RunDriverOptions["stopWhen"],
-  interactive: boolean,
-): RunDriverOptions["stopWhen"] {
-  if (!interactive) return base;
-  // Interactive: also stop where the HUMAN provides an input artifact (the PO's
-  // feature-requests at author-requests), so the human supplies them and re-runs
-  // – the same transition the Human Proxy performs headless.
-  return (a) => (base?.(a) ?? false) || isHitlGateAction(a) || isHumanInputAction(a);
-}
-
-/** The HITL gate a bounded run halted at (interactive mode), or undefined. */
-function pendingGateOf(r: RunDriverResult): WorkflowAction | undefined {
-  return r.stoppedAtBound && r.stoppedAt && isHitlGateAction(r.stoppedAt) ? r.stoppedAt : undefined;
-}
-
-/** The HUMAN-INPUT stop a bounded run halted at (interactive mode) – the PO's
- *  `author-requests`, or undefined. gatedStopWhen halts here so the human supplies
- *  the feature-request(s); it is NOT an approval gate, so pendingGateOf misses it.
- *  Surfacing it separately is why interactive `--plan-only` no longer misreports a
- *  PO pause (nothing produced) as "plan gate approved" (Finding 5). */
-function pendingInputOf(r: RunDriverResult): WorkflowAction | undefined {
-  return r.stoppedAtBound && r.stoppedAt && isHumanInputAction(r.stoppedAt) ? r.stoppedAt : undefined;
-}
-
-/** Map a driver result to the sprint's DriveStepResult. Carries BOTH halt kinds:
- *  a clean interactive pause (pendingGate) AND a raise-to-HIL (escalated), so the
- *  sprint orchestrator stops on either instead of counting an escalated feature
- *  "complete" and advancing (which then trips the next claim's already-claimed
- *  guard). Mirrors the single-feature drive's escalated/pendingGate handling. */
-function stepResultOf(r: RunDriverResult): DriveStepResult {
-  return { pendingGate: pendingGateOf(r), pendingInput: pendingInputOf(r), escalated: r.escalated, escalation: r.escalation };
-}
+// gatedStopWhen, pendingGateOf, pendingInputOf, stepResultOf are pure drive decisions,
+// now in consort/orchestrator/drive/drive-decisions.ts (imported above).
 
 function reportGate(gate: WorkflowAction, ctx: { featureId?: string; sprint?: string; featureBranch?: string; consortDir?: string } = {}): void {
   // Surface the parked gate to the log so the dashboard shows "waiting on you" and
