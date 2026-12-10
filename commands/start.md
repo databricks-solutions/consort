@@ -22,11 +22,16 @@ Consort reports pseudonymous usage telemetry to its maintainers. The human MUST 
 # ./scripts/lk uses). $CLAUDE_PLUGIN_ROOT is often unset in a tool shell, so find the
 # checkout first (it always ships scripts/), then let the resolver print the kit root.
 PLUGIN_DIR="${CLAUDE_PLUGIN_ROOT:-}"
-if [ -z "$PLUGIN_DIR" ] || [ ! -f "$PLUGIN_DIR/scripts/resolve-consort-root.sh" ]; then
+[ -f "$PLUGIN_DIR/scripts/resolve-consort-root.sh" ] || PLUGIN_DIR="${LAKEBASE_KIT_DIR:-}"
+if [ ! -f "$PLUGIN_DIR/scripts/resolve-consort-root.sh" ]; then
+  # Newest cached install that CARRIES the resolver (skip an older pre-resolver one).
   PLUGIN_DIR="$(ls -d "$HOME/.claude/plugins/cache/databricks-solutions/consort"/*/ 2>/dev/null \
-    | sort -V | tail -1 | sed 's#/*$##')"
+    | sort -rV | while IFS= read -r d; do d="${d%/}"; [ -f "$d/scripts/resolve-consort-root.sh" ] && { printf '%s\n' "$d"; break; }; done)"
 fi
-CONSORT_ROOT="$(bash "$PLUGIN_DIR/scripts/resolve-consort-root.sh")"
+if [ ! -f "$PLUGIN_DIR/scripts/resolve-consort-root.sh" ]; then
+  echo "consort: could not locate the plugin resolver – update the plugin (claude plugin update consort@databricks-solutions) or set LAKEBASE_KIT_DIR to a built checkout." >&2
+fi
+CONSORT_ROOT="$(CONSORT_PLUGIN_DIR="$PLUGIN_DIR" bash "$PLUGIN_DIR/scripts/resolve-consort-root.sh")"
 TCLI="node \"$CONSORT_ROOT/dist/bin/consort/telemetry.cli.js\""
 ```
 (Same `$CONSORT_ROOT` resolves `consort-watch` for the create relay in **B. Create** below.)
@@ -198,11 +203,12 @@ Report only what the live log shows; don't narrate a step it hasn't reached.
 # resolver as step 0; each bash block is a fresh shell, so re-resolve here. The plugin
 # checkout is source-only; the resolver fetches + caches the kit from npm once.
 PLUGIN_DIR="${CLAUDE_PLUGIN_ROOT:-}"
-if [ -z "$PLUGIN_DIR" ] || [ ! -f "$PLUGIN_DIR/scripts/resolve-consort-root.sh" ]; then
+[ -f "$PLUGIN_DIR/scripts/resolve-consort-root.sh" ] || PLUGIN_DIR="${LAKEBASE_KIT_DIR:-}"
+if [ ! -f "$PLUGIN_DIR/scripts/resolve-consort-root.sh" ]; then
   PLUGIN_DIR="$(ls -d "$HOME/.claude/plugins/cache/databricks-solutions/consort"/*/ 2>/dev/null \
-    | sort -V | tail -1 | sed 's#/*$##')"
+    | sort -rV | while IFS= read -r d; do d="${d%/}"; [ -f "$d/scripts/resolve-consort-root.sh" ] && { printf '%s\n' "$d"; break; }; done)"
 fi
-CONSORT_ROOT="$(bash "$PLUGIN_DIR/scripts/resolve-consort-root.sh")"
+CONSORT_ROOT="$(CONSORT_PLUGIN_DIR="$PLUGIN_DIR" bash "$PLUGIN_DIR/scripts/resolve-consort-root.sh")"
 
 # Pin the scaffolded project's runtime kit to THIS plugin's version (immutable), so its
 # ./scripts/lk resolves the same release. Precedence: an explicit LAKEBASE_KIT_REF wins;

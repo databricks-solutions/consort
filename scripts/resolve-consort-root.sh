@@ -27,12 +27,18 @@ if [ -n "${LAKEBASE_KIT_DIR:-}" ] && [ -d "${LAKEBASE_KIT_DIR}/dist/bin" ]; then
 fi
 
 # Find the plugin checkout (source only; it always has .claude-plugin/plugin.json).
-# $CLAUDE_PLUGIN_ROOT is frequently unset in a tool shell, so fall back to the
-# newest cached plugin version under ~/.claude/plugins/cache.
-plugin="${CLAUDE_PLUGIN_ROOT:-}"
+# Prefer a dir the caller (start.md / bootstrap.sh) already located, then
+# $CLAUDE_PLUGIN_ROOT, then the NEWEST cached install that CARRIES THIS RESOLVER ,
+# so an older pre-resolver install (which still has .claude-plugin/plugin.json) can
+# never shadow a newer one and make us resolve the wrong version.
+plugin="${CONSORT_PLUGIN_DIR:-${CLAUDE_PLUGIN_ROOT:-}}"
 if [ -z "$plugin" ] || [ ! -f "$plugin/.claude-plugin/plugin.json" ]; then
   plugin="$(ls -d "$HOME/.claude/plugins/cache/databricks-solutions/consort"/*/ 2>/dev/null \
-    | sort -V | tail -1 | sed 's#/*$##')"
+    | sort -rV \
+    | while IFS= read -r d; do
+        d="${d%/}"
+        [ -f "$d/scripts/resolve-consort-root.sh" ] && [ -f "$d/.claude-plugin/plugin.json" ] && { printf '%s\n' "$d"; break; }
+      done)"
 fi
 
 # 2. Back-compat / dev build: the plugin checkout itself carries a built dist

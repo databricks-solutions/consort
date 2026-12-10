@@ -366,9 +366,10 @@ fi
 prewarm_toolkit() {
   local PLUGIN_DIR CONSORT_ROOT LK KIT_VER SCM_VER
   # Find the installed plugin CHECKOUT (source-only: it ships scripts/ + .claude-plugin,
-  # never a built dist/). `|| true` INSIDE the substitution: a missing cache dir makes
-  # ls exit 1, and under pipefail that would abort the script (the fresh-install case!).
-  PLUGIN_DIR="$(ls -d "$HOME/.claude/plugins/cache/databricks-solutions/consort"/*/ 2>/dev/null | sort -V | tail -1 | sed 's#/*$##' || true)"
+  # never a built dist/). Pick the NEWEST cached install that CARRIES the resolver, so an
+  # older pre-resolver install never shadows it. `|| true` INSIDE the substitution: a
+  # missing cache dir makes ls exit 1, and under pipefail that would abort the script.
+  PLUGIN_DIR="$(ls -d "$HOME/.claude/plugins/cache/databricks-solutions/consort"/*/ 2>/dev/null | sort -rV | while IFS= read -r d; do d="${d%/}"; [ -f "$d/scripts/resolve-consort-root.sh" ] && { printf '%s\n' "$d"; break; }; done || true)"
   if [ -z "$PLUGIN_DIR" ] || [ ! -f "$PLUGIN_DIR/scripts/resolve-consort-root.sh" ]; then return 0; fi
   KIT_VER="$(node -p "require('$PLUGIN_DIR/.claude-plugin/plugin.json').version" 2>/dev/null || true)"
   if [ -z "$KIT_VER" ]; then
@@ -379,7 +380,7 @@ prewarm_toolkit() {
   # Resolving the kit fetches + caches it from the npm package into the shared
   # version-keyed cache (this IS the kit pre-warm), pulling the substrate (scm-utils)
   # in alongside it as a dependency. One code path owns the cache layout.
-  CONSORT_ROOT="$(bash "$PLUGIN_DIR/scripts/resolve-consort-root.sh" 2>/dev/null || true)"
+  CONSORT_ROOT="$(CONSORT_PLUGIN_DIR="$PLUGIN_DIR" bash "$PLUGIN_DIR/scripts/resolve-consort-root.sh" 2>/dev/null || true)"
   if [ -z "$CONSORT_ROOT" ] || [ ! -d "$CONSORT_ROOT/dist" ]; then
     echo -e "  ${YELLOW}!${NC} Toolkit pre-download failed; /consort:start installs it on demand (no action needed)."
     return 0
