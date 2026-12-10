@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Support expectations
+    url: https://github.com/databricks-solutions/consort/blob/main/README.md#support
+    about: Databricks does not offer official support for this repository. Issues are handled on a best-effort basis.
