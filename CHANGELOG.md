@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.60] - 2026-12-10
+
+- **`dist/` is no longer committed to git; the plugin resolves the kit from npm.** The plugin ships source only. `commands/start.md` and `bootstrap.sh` resolve the kit root via `scripts/resolve-consort-root.sh`, which fetches `@databricks-solutions/consort` at the plugin's own version into the same version-keyed cache a scaffolded project's `./scripts/lk` uses. The resolver's directory selection is hardened to skip an older pre-resolver install and to honor `LAKEBASE_KIT_DIR`. Released consumers (version-tag pins) resolve the registry tarball and are unaffected.
+- **Labs-readiness tooling.** Biome lint (lint-only) + a lint CI step; a vitest coverage config with a Codecov upload basis; Dependabot, CodeQL, and a gitleaks deep-history secret scan (`.gitleaks.toml` allowlists the synthetic redaction-test fixtures and the built-artifact history); a generated `THIRD-PARTY-NOTICES.md`; and OSS meta (CONTRIBUTING / SECURITY / CODE_OF_CONDUCT / issue + PR templates).
+- **Docs site and compatibility policy.** A mkdocs-material site (`mkdocs.yml` + `docs/`) validated under `--strict`, plus a forward/backward-compatibility policy (`docs/compatibility.md`).
+- **The release process is codified.** `npm version` runs `scripts/sync-version.mjs`, which bumps every version point in lockstep (package.json, the Claude/Cursor/Copilot plugin manifests, the `start.md` KIT_REF stamp, the notices header). `tests/bdd/release-invariants.test.ts` fails the build if a version point drifts or the `CHANGELOG.md` lacks an entry for the current version. The release no longer force-commits `dist/`.
+- **`drive.cli.ts` orchestration:** the pure decision helpers are extracted into a tested `consort/orchestrator/drive/drive-decisions.ts`.
+- **`docs/positioning.md`:** the deploy target is described as a typed `deploy-targets.yaml` extension point (`local` ships today; Consort does not itself produce a Databricks App), correcting the 0.4.58 FAQ.
+- Repoint `@databricks-solutions/lakebase-scm-utils` 0.3.19 -> 0.3.20 (the DBU user-agent and the dist-out substrate).
+
 ## [0.4.59] - 2026-12-01
 
 - **The GitHub Copilot plugin now actually refreshes on a release.** Its manifest version (`integrations/copilot/consort-copilot/plugin.json`) was unguarded and froze at `0.4.54` across the 0.4.55-0.4.58 cuts; `copilot plugin update` compares versions to decide whether to refresh, so an already-installed Copilot coordinator kept running a stale cached skill no matter how many releases shipped. The manifest is now a bumped release point enforced by `tests/bdd/plugin.test.ts` (alongside the Claude and Cursor manifests), so all three advance together every release.

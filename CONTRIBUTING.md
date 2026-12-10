@@ -167,7 +167,7 @@ Individual gating env vars also light up subsets directly: `LAKEBASE_TEST_INSTAN
 
 The end-to-end TDD-workflow smoke lives in `examples/replay/`. It scaffolds a real bug-tracker project and drives it through two sprints (`/plan` -> `/design` -> `/build` -> `/deploy` with the HITL gates played by the Human Proxy). It runs against **your own** Databricks workspace and GitHub owner, not anyone else's.
 
-**Configure** , copy the template and fill in your values:
+**Configure** – copy the template and fill in your values:
 
 ```bash
 cp examples/replay/.env.example ~/lakebase-smoke.env
@@ -184,7 +184,7 @@ Required env vars:
 
 Optional: `LAKEBASE_KIT_REF` (pin the kit to a branch/tag/sha instead of this checkout's built `dist/`), `LAKEBASE_KIT_DIR` (point `lk` at a specific kit install), `LAKEBASE_CONSORT_AUTO_CONTINUE=1` (auto-answer the pause-at-handoff gates in CI).
 
-**Run** , the orchestrator has four scripts in `examples/replay/`:
+**Run** – the orchestrator has four scripts in `examples/replay/`:
 
 ```bash
 # 1. (maintainers) rebuild + push + warm the kit cache; only needed to validate a published ref
@@ -224,15 +224,19 @@ By default the smoke runs your local working tree's `dist/`. Pass `--kit-ref <re
 
 ## Releasing
 
-The package is consumed via git URL (`github:databricks-solutions/consort#<tag>`); npm publish is intentionally deferred (org/scope/runner questions). Cuts are tag-based:
+`@databricks-solutions/consort` (and `@databricks-solutions/lakebase-scm-utils`) publish to public npm; the extension ships a `.vsix` on its GitHub release. `dist/` is NOT committed to git: it is built at publish (`prepublishOnly`) and shipped in the npm tarball, and the plugin resolves it from that package via `scripts/resolve-consort-root.sh`.
 
-1. Land the change on `main` via PR.
-2. Bump `package.json` version on the current pre-release line (the v0.3.0 line graduated from alpha to beta: `0.3.0-beta.<N+1>`; see `CHANGELOG.md` for the active series). Bump the plugin manifests (`.claude-plugin/plugin.json` + `.cursor-plugin/plugin.json`) to the SAME version , `claude plugin update` compares versions to decide whether to refresh its cache, so a frozen plugin version means content moves but the updater never refreshes. A test (`plugin.test.ts`) fails if they drift.
-3. Tag the bump commit: `git tag v0.3.0-beta.<N> && git push origin v0.3.0-beta.<N>`.
-4. Consumers update their git URL pin to the new tag.
-5. **Refresh the docs Knowledge Assistant** so the `#consort-for-app-dev` auto-answer bot serves the current release: `./scripts/refresh-kb.sh`. It re-uploads the Consort docs (agent + reference docs, commands, `TELEMETRY.md`, `CHANGELOG.md`) to the KA's UC Volume and syncs the Knowledge Assistant , the KA ingests a snapshot, not the git repo, so it goes stale until re-synced. Skipping this only means the bot answers from the previous release's docs.
+Per release:
 
-Tags are append-only by default; only force-move a tag when you've just merged a follow-up that should clearly ship under the same version (rare).
+1. Land the change on `main` via PR. Bump only the repos that actually changed; a dependent keeps its current pin unless the dependency itself changed.
+2. **Bump with `npm version <x.y.z>`.** Its `version` lifecycle runs `scripts/sync-version.mjs`, which sets EVERY version point in lockstep (package.json, the Claude / Cursor / Copilot plugin manifests, the `start.md` KIT_REF stamp, the `THIRD-PARTY-NOTICES.md` header) and stages them. `tests/bdd/release-invariants.test.ts` fails if any point drifts.
+3. **Add a `CHANGELOG.md` entry for the new version** (Keep a Changelog format). The same release-invariants test fails when the CHANGELOG has no entry for the current `package.json` version, so release notes are a required release step, not optional. The GitHub release uses that entry as its notes.
+4. **Dependency publish-order (only if a dependency changed):** publish the dependency to npm FIRST, then repoint and lockfile-refresh the dependent (you cannot pin to a dependency version that is not yet on the registry). Coordinated-cut order: scm-utils, then consort, then the extension. Repoint scm-utils in consort via a REAL `npm install` and re-vendor the bundled templates (consort ships a copy of scm-utils's `templates/project/`), never a surgical lock edit.
+5. Tag the bump commit (`git tag vX.Y.Z`), push `main` + the tag (`gh auth switch --user kevin-hartman` first), and cut the GitHub release with the CHANGELOG entry as its body.
+6. **`npm publish` is an off-VPN user step** (`cd <package dir> && npm publish`; `prepublishOnly` typechecks + builds dist into the tarball). For consort, publish BEFORE pushing a source-only `main`, so the plugin resolver never fetches a version npm does not have yet.
+7. **Refresh the docs Knowledge Assistant** (`./scripts/refresh-kb.sh`) so the auto-answer bot serves the current docs.
+
+Tags are append-only by default; only force-move a tag when a same-version follow-up should clearly ship under it (rare).
 
 ## Reporting issues
 
