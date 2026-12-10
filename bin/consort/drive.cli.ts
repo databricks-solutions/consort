@@ -146,7 +146,7 @@ Flags:
   --max-steps <n>      Stop after n actions (incremental/live testing + safety)
   --plan-only          Tier-2: run the sprint planning sub-machine only (/plan)
   --only <phase>       Tier-2 bound: design | build | deploy (one phase, then stop).
-                       REQUIRED for a feature drive — a bare --feature with no phase
+                       REQUIRED for a feature drive – a bare --feature with no phase
                        is refused (determinism: a design drive never becomes a build).
   --pause-before <m>   PAUSE (not stop) just before a handoff: navigator (the
                        build kickoff) | release-engineer (the deploy/verify). The
@@ -244,7 +244,7 @@ function makeConfirmContinue(): (action: WorkflowAction) => Promise<void> {
  * sub-step's START before the effect runs; this emits its DONE after, so each sub-step is a
  * real SPAN that brackets the actual SCM work (branch push + PR open, CI wait, merge + migrate).
  *
- * Without the close, each sub-step was a SINGLE agent-log event — a one-frame flash that the
+ * Without the close, each sub-step was a SINGLE agent-log event – a one-frame flash that the
  * live board could miss inside one poll interval and the scrub drag could never land on. With
  * it, the promote lane lights dp-pr / dp-ci / dp-merge for the FULL duration of each step live,
  * and each occupies a scrub RANGE (start..done) instead of an un-scrubbable instant. The DONE
@@ -374,7 +374,7 @@ function projectCorrespondence(
   const at = new Date().toISOString();
   // Timestamp each beat from its agent-log TWIN so the conversation interleaves with the events it
   // mirrors instead of clumping after perform(): the ASK sits at `gate.surfaced` (passed in from the
-  // FULL log — the gate is surfaced on an EARLIER turn than it is approved, so it is NOT in this
+  // FULL log – the gate is surfaced on an EARLIER turn than it is approved, so it is NOT in this
   // approve turn's `fresh` slice), the ANSWER at `gate.approved`. So ask ALWAYS precedes answer; the
   // ask NEVER falls back to now() (that was the bug that sorted the ask after the answer).
   const answerAt = isGate ? gateEv?.timestamp ?? at : at;
@@ -397,7 +397,7 @@ function projectCorrespondence(
     at: askAt,
     ...(phase ? { phase } : {}),
     // role mirrors the agent-log twin (`gate.surfaced` is role=orchestrator) so the dashboard
-    // brackets + colours it exactly as the event row does — one role→colour door, no parsing.
+    // brackets + colours it exactly as the event row does – one role→colour door, no parsing.
     request: { kind, role: "orchestrator", prompt: askPrompt, presentation: { format: "markdown", rendered: askRendered } },
     response: { by: "orchestrator" },
     outcome: { validated: true },
@@ -409,7 +409,7 @@ function projectCorrespondence(
     iteration,
     at: answerAt,
     ...(phase ? { phase } : {}),
-    // role mirrors the agent-log twin (`gate.approved` is role=product-owner — the HIL approving
+    // role mirrors the agent-log twin (`gate.approved` is role=product-owner – the HIL approving
     // as PO), so the beat brackets + colours identically to that event row.
     request: { kind, role: "product-owner", prompt: askPrompt, presentation: { format: "markdown", rendered: askRendered } },
     response: {
@@ -480,7 +480,7 @@ function withTurnRecording(inner: DriveEffects, cfg: DriveEffectsConfig): DriveE
       const after = readAgentLog({ consortDir: cfg.consortDir });
       const fresh = after.slice(logLenBeforePerform); // entries the proxy appended this turn
       // The gate is SURFACED on an earlier turn than it is APPROVED, so gate.surfaced is NOT in this
-      // (approve) turn's `fresh` slice — read its real timestamp from the FULL log so the ASK beat
+      // (approve) turn's `fresh` slice – read its real timestamp from the FULL log so the ASK beat
       // precedes the ANSWER (else it would fall back to now() and sort after the answer).
       const gateSurfacedTs = isGate
         ? [...after].reverse().find((e) => e.event === "gate.surfaced")?.timestamp
@@ -1227,7 +1227,7 @@ function teeStderrToDriveLog(consortDir: string): void {
     // at exit. APPEND ("a"), NOT truncate: ONE logical run is MANY drive invocations (the parallel
     // fan-out's top-level drive + the serial-first AC + each resumed/auto-continued top-level). A
     // truncate here let a LATER invocation (e.g. the post-fan-out "build already complete" resume)
-    // WIPE the fan-out + merge narration — the forensics were lost. Appending preserves the whole run;
+    // WIPE the fan-out + merge narration – the forensics were lost. Appending preserves the whole run;
     // the run's true start truncates ONCE (the --detach launcher + restart runbook), so stale
     // prior-run content does not accumulate. The fd is closed by the OS on exit.
     const fd = fs.openSync(path.join(consortDir, "drive-live.log"), "a");
@@ -1386,13 +1386,13 @@ async function main(): Promise<number> {
   }
   // Determinism (hard rule): a feature drive MUST name its phase. A bare `consort-drive --feature F`
   // with no --only (and not --plan-only) is REFUSED rather than silently running an unbounded
-  // design+build+deploy drive — so "invoke a design loop" can NEVER non-deterministically become a
+  // design+build+deploy drive – so "invoke a design loop" can NEVER non-deterministically become a
   // build. Build and deploy are always explicit, phase-bounded acts (`/build`, `/deploy`, or
   // `--only build|deploy`); design is `/design` or `--only design`. `/sprint` (--sprint) is the
   // end-to-end entry and returned above; it never reaches here.
   if (bound === undefined && !args.planOnly && args.feature) {
     process.stderr.write(
-      `consort-drive: a feature drive must name its phase — pass --only design|build|deploy ` +
+      `consort-drive: a feature drive must name its phase – pass --only design|build|deploy ` +
         `(or use the /design, /build, /deploy commands). A bare --feature with no phase is refused so ` +
         `"drive this feature" can never silently run design AND build.\n`,
     );
@@ -1424,12 +1424,12 @@ async function main(): Promise<number> {
   // stale predecessor's branch as this feature's featureBranch, so the experiment
   // would fork from (and the build commit onto) the wrong branch. Block loud – the
   // human claims this feature (or reconciles the prior one) first.
-  // EXCEPTION — a cleanly `merged` prior is a sprint HAND-OFF, not an out-of-band
+  // EXCEPTION – a cleanly `merged` prior is a sprint HAND-OFF, not an out-of-band
   // conflict: the previous feature shipped (its code is in the tier parent THIS feature
   // forks from), and the claim CLI advances `merged` -> `feature-claimed`. A finished
   // sprint leaves the last feature at `merged`, so refusing here wrongly dead-ended the
   // NEXT feature's first drive. Only a NON-merged foreign claim (another feature still in
-  // flight) risks the wrong-branch fork — refuse that; the auto-claim below handles merged.
+  // flight) risks the wrong-branch fork – refuse that; the auto-claim below handles merged.
   {
     const scm = readWorkflowState(cfg.projectDir);
     if (isForeignFeatureClaim(scm, cfg.featureId) && scm?.state !== "merged") {
@@ -1457,7 +1457,7 @@ async function main(): Promise<number> {
   }
 
   // Claiming the paired feature branch is an UN-SKIPPABLE precondition of the feature
-  // lane, owned by THIS driver — not the entering command — so it holds no matter HOW the
+  // lane, owned by THIS driver – not the entering command – so it holds no matter HOW the
   // lane is entered (/design, /build, /deploy, a plain `consort-drive --feature`, or a
   // phase-bound `--only design`). Entering with no feature claimed leaves the working tree
   // on the tier parent (e.g. staging) with no feature_id; previously the driver refused
@@ -1470,7 +1470,7 @@ async function main(): Promise<number> {
     const scmBefore = readWorkflowState(cfg.projectDir);
     const claimed = scmBefore?.feature_id?.trim();
     // Claim when there is no ACTIVE claim for THIS feature: either no feature_id at all, OR a
-    // foreign claim the guard above admitted as a clean hand-off (a MERGED prior — e.g. the last
+    // foreign claim the guard above admitted as a clean hand-off (a MERGED prior – e.g. the last
     // feature of a finished sprint). The claim advances scaffold-complete/merged -> feature-claimed,
     // cutting THIS feature's paired branch from the tier parent so the experiment never inherits the
     // shipped predecessor's branch.
@@ -1489,8 +1489,8 @@ async function main(): Promise<number> {
     }
     // Claiming is only HALF the invariant. The claim CLI `git checkout -b`s the paired branch
     // only when it CREATES it; an ALREADY-claimed feature leaves the working tree wherever HEAD
-    // happened to be — the tier parent (e.g. staging) when a lane is entered directly. The OTHER
-    // half — the working tree is actually ON the claimed paired branch — belongs to the SAME single
+    // happened to be – the tier parent (e.g. staging) when a lane is entered directly. The OTHER
+    // half – the working tree is actually ON the claimed paired branch – belongs to the SAME single
     // owner and must hold UNCONDITIONALLY, every entry (/design, /build, /deploy, plain --feature,
     // or a phase-bound --only), every time. Without it an `--only design` entered from staging ran
     // the ENTIRE design lane on staging and committed the corpus there; the experiment cut then
@@ -1502,13 +1502,13 @@ async function main(): Promise<number> {
     const claimedBranch = scm?.feature_id?.trim() ? scm?.branch?.trim() : undefined;
     if (!claimedBranch) {
       process.stderr.write(
-        `consort-drive: claim ran but the SCM workflow state has no claimed branch for "${cfg.featureId}" — reconcile (lakebase-scm-claim-feature-branch ${cfg.featureId}), then re-run.\n`,
+        `consort-drive: claim ran but the SCM workflow state has no claimed branch for "${cfg.featureId}" – reconcile (lakebase-scm-claim-feature-branch ${cfg.featureId}), then re-run.\n`,
       );
       return 2;
     }
     // A plain `git checkout <b>` auto-creates a local tracking branch from origin/<b>
     // (the fresh-clone case), so the only way it can fail for a NON-dirty tree is the
-    // branch existing NOWHERE — a vanished claim: the SCM workflow state still names it
+    // branch existing NOWHERE – a vanished claim: the SCM workflow state still names it
     // but the branch was deleted out of band (a restore, a manual delete). Distinguish
     // that from a dirty tree so the operator gets the real cause + remedy, not a
     // misleading "conflicting uncommitted changes".
@@ -1525,7 +1525,7 @@ async function main(): Promise<number> {
     };
     if (!refReachable(`refs/heads/${claimedBranch}`) && !refReachable(`refs/remotes/origin/${claimedBranch}`)) {
       process.stderr.write(
-        `consort-drive: the claimed paired branch "${claimedBranch}" for "${cfg.featureId}" does not exist locally or on origin — ` +
+        `consort-drive: the claimed paired branch "${claimedBranch}" for "${cfg.featureId}" does not exist locally or on origin – ` +
           `the SCM claim survived but its branch was deleted out of band.\n` +
           `        Re-create it from its parent and re-run, or reset the stale claim:\n` +
           `            git branch ${claimedBranch} ${scm?.parent_branch ?? "staging"}\n` +
@@ -1544,9 +1544,9 @@ async function main(): Promise<number> {
     }
     cfg.featureBranch = claimedBranch;
     // Step 0 (DB): heal an ORPHAN (off-tree) alembic stamp on the just-checked-out feature-branch DB ONCE,
-    // up front — the SOURCE of the orphan a reopened migration-bearing story leaves (dbResyncNeeded). Left
+    // up front – the SOURCE of the orphan a reopened migration-bearing story leaves (dbResyncNeeded). Left
     // on the feature branch it propagates to every experiment cut, the per-cycle verify (the #15 resync
-    // only heals that pass's child, not the parent), AND the post-merge `alembic current` gate — so the
+    // only heals that pass's child, not the parent), AND the post-merge `alembic current` gate – so the
     // halt resurfaces each resume. Healing it here, before any work, means no downstream path sees it.
     // Conditional (probes first; resets only a genuinely off-tree branch) + python-only; never throws into
     // the drive. Branch DBs are disposable COW substrate, so the reset is safe.
@@ -1556,9 +1556,9 @@ async function main(): Promise<number> {
         process.stderr.write(
           heal.reset
             ? `consort-drive: healed an ORPHAN alembic stamp on the feature branch "${claimedBranch}" ` +
-                `(resynced the branch DB to head) — a reopened migration-bearing story left it off-tree.\n`
+                `(resynced the branch DB to head) – a reopened migration-bearing story left it off-tree.\n`
             : `consort-drive: detected an ORPHAN alembic stamp on "${claimedBranch}" but the resync did not ` +
-                `complete; migrations may still fail — reset the branch DB to head manually, then re-run.\n`,
+                `complete; migrations may still fail – reset the branch DB to head manually, then re-run.\n`,
         );
       }
     } catch (err) {
@@ -1639,7 +1639,7 @@ async function main(): Promise<number> {
       // architecture artifacts and the design-system client files (favicon index.html, the app
       // icon, src/assets, theme.css + global.css). Without it the design output sits UNCOMMITTED
       // on the feature branch, which re-dirties the tree and blocks the next experiment fork's
-      // clean-tree check — the exact state a human/agent then hand-commits ad hoc. commitExperimentCode
+      // clean-tree check – the exact state a human/agent then hand-commits ad hoc. commitExperimentCode
       // force-includes design/architecture + allow-lists the new client/src assets, is a no-op on a
       // clean tree, and refuses on a protected tier (design must run on the feature branch).
       if (result.stoppedAt?.kind === "design-complete") {
@@ -1650,7 +1650,7 @@ async function main(): Promise<number> {
           );
           if (committed) process.stderr.write(`[drive] committed the design corpus to the feature branch\n`);
         } catch (e) {
-          // A protected-tier commit means design ran on a shared tier — a real misconfiguration;
+          // A protected-tier commit means design ran on a shared tier – a real misconfiguration;
           // surface it. Otherwise best-effort: never fail a completed design on a bookkeeping commit.
           if (e instanceof ProtectedBranchCommitError) throw e;
           process.stderr.write(`[drive] design corpus commit skipped: ${e instanceof Error ? e.message : String(e)}\n`);
@@ -1737,10 +1737,10 @@ async function main(): Promise<number> {
     if (err instanceof CliEffectError) {
       // A mid-drive Databricks OAuth EXPIRY surfaces as a non-zero CLI effect (consort-cycle / deploy
       // et al.) whose captured output carries the reauth signature. The up-front checkDatabricksAuth
-      // only catches a token already dead at drive START — a token that expires DURING a long run lands
+      // only catches a token already dead at drive START – a token that expires DURING a long run lands
       // HERE. The generic "fix the failing checks / push to the branch" reason is MISLEADING for it
       // (there is no code defect to push; the drive's own work is fine), so detect the signature and
-      // write a CLEAN re-authenticate-then-resume escalation — the human's single action is obvious and
+      // write a CLEAN re-authenticate-then-resume escalation – the human's single action is obvious and
       // the merged work stays intact. Reuses isAuthExpiredSummary (the same classifier the cycle verify
       // + the CLI wrapper use), so the three paths never disagree on what "auth expired" means.
       const authExpired = isAuthExpiredSummary(err.capturedOutput);
@@ -1748,10 +1748,10 @@ async function main(): Promise<number> {
       const reauthCmd = `databricks auth login${profile ? ` --profile ${profile}` : ""}`;
       const source = authExpired ? "auth-expired" : `cli:${err.bin}`;
       const reason = authExpired
-        ? `Databricks auth expired mid-drive (${err.bin} exited ${err.code}): the OAuth session/refresh token is no longer valid, so credential minting was refused. This is NOT a code defect — re-authenticate, then re-run the drive to resume from here (no reset; merged stories are intact).`
+        ? `Databricks auth expired mid-drive (${err.bin} exited ${err.code}): the OAuth session/refresh token is no longer valid, so credential minting was refused. This is NOT a code defect – re-authenticate, then re-run the drive to resume from here (no reset; merged stories are intact).`
         : `${err.bin} exited ${err.code}. See the drive log above for the failing checks / cause; fix them (push to the branch) and re-run.`;
       const how_to_resolve = authExpired
-        ? `Re-authenticate: \`${reauthCmd}\`, then re-run the drive to resume. The merged work is untouched; nothing to fix in code. This record is kept (stamped resolved_at) once the auth is restored — do NOT hand-edit or rm it.`
+        ? `Re-authenticate: \`${reauthCmd}\`, then re-run the drive to resume. The merged work is untouched; nothing to fix in code. This record is kept (stamped resolved_at) once the auth is restored – do NOT hand-edit or rm it.`
         : undefined;
       // The failing command's captured stdout/stderr travels WITH the escalation, so a human (or a
       // resuming session) sees the actual error without manually re-running the command.

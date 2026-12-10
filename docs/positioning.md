@@ -132,8 +132,8 @@ OpenAI Codex, Cursor-via-MCP, Databricks Genie Code) and as an OpenAI Foundry to
 
 **What do I need to run it?**
 A Databricks workspace with Lakebase enabled, the Databricks CLI, and standard language
-toolchains. See the [README](../README.md) getting-started section.
+toolchains. See the [Getting started](getting-started.md) guide.
 
 ---
 
-See also the [README](../README.md) for getting started and installation.
+See also the [Getting started](getting-started.md) guide for installation.

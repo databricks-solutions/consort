@@ -1,0 +1,29 @@
+name: Secret scan (gitleaks)
+
+# Deep-history secret scan. Complements CodeQL (SAST) and Dependabot (deps).
+# fetch-depth 0 pulls the full history so this scans every commit, not just the tip.
+# NOTE: this only runs once the repo lives in an Actions-enabled org (databrickslabs).
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  gitleaks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # gitleaks-action is free for public repos (databrickslabs publishes public).
+          # A PRIVATE org repo additionally needs a GITLEAKS_LICENSE secret.

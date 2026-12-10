@@ -42,6 +42,7 @@ exclude_docs: |
   dev/
   runbooks/
   plans/
+  logo/README.md
   f6-s3-optimization-results.md
   start-process-improvement-plan.md
 

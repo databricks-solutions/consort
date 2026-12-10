@@ -1,0 +1,15 @@
+# gitleaks configuration. Extends the default ruleset and allowlists the synthetic
+# tokens the secret-redaction test fixtures intentionally contain: they exist to TEST
+# that redaction works, and are not real credentials. Scoped to the exact fixture file
+# so a real secret anywhere else still trips the scan.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Synthetic redaction-test fixtures, plus built artifacts in history (dist/, sourcemaps, minified JS are generated, not source, and trip entropy rules)"
+paths = [
+  '''tests/bdd/redact-bundle\.test\.ts''',
+  '''^dist/''',
+  '''\.map$''',
+  '''\.min\.js$''',
+]
