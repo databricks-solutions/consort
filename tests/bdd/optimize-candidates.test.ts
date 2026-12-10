@@ -89,9 +89,9 @@ describe("applyCandidateConfig (deep merge onto a base config)", () => {
       configOverrides: { roles: { driver: { model: { green: "haiku" } } } },
     });
     // driver.green overridden...
-    expect((merged.roles?.driver?.model as Record<string, string>).green).toBe("haiku");
+    expect((merged.roles!.driver!.model as Record<string, string>).green).toBe("haiku");
     // ...but the driver's OTHER turns + other roles survive
-    expect((merged.roles?.driver?.model as Record<string, string>).red).toBe("sonnet");
+    expect((merged.roles!.driver!.model as Record<string, string>).red).toBe("sonnet");
     expect(merged.roles?.navigator).toEqual(base.roles?.navigator);
   });
 

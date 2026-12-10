@@ -113,7 +113,7 @@ describe("cycle-record: orchestration stamps RED/GREEN the probe can read", asyn
     // The per-cycle GREEN skips the serving app + the client pass when the story has no client-kind
     // test. The beforeEach test-list items carry no `kind` => no client test => false.
     beginNextPendingCycle({ consortDir: tdd, featureId: F, story: S });
-    let seen: boolean | undefined = undefined;
+    let seen: boolean | undefined ;
     const spy: GreenVerifier = async (a) => { seen = a.storyHasClientTests; return { passed: true, summary: "ok" }; };
     await greenOpenCycle({ consortDir: tdd, featureId: F, story: S, verify: spy });
     expect(seen).toBe(false);
@@ -127,7 +127,7 @@ describe("cycle-record: orchestration stamps RED/GREEN the probe can read", asyn
     ];
     writeJson(join(tdd, "features", F, "stories", S, "test-list-per-story.json"), { feature_id: F, story_id: S, items });
     beginNextPendingCycle({ consortDir: tdd, featureId: F, story: S });
-    let seen: boolean | undefined = undefined;
+    let seen: boolean | undefined ;
     const spy: GreenVerifier = async (a) => { seen = a.storyHasClientTests; return { passed: true, summary: "ok" }; };
     await greenOpenCycle({ consortDir: tdd, featureId: F, story: S, verify: spy });
     expect(seen).toBe(true);
@@ -233,7 +233,9 @@ describe("cycle-record: orchestration stamps RED/GREEN the probe can read", asyn
     // Mirror a really-built story: per-story test-list statuses are green too.
     const tlPath = join(tdd, "features", F, "stories", S, "test-list-per-story.json");
     const tl = JSON.parse(readFileSync(tlPath, "utf8")) as { items: Array<{ status: string }> };
-    tl.items.forEach((i) => (i.status = "green"));
+    tl.items.forEach((i) => {
+      i.status = "green";
+    });
     writeFileSync(tlPath, JSON.stringify(tl, null, 2) + "\n");
 
     const r = resetStoryBuildState(tdd, F, S);

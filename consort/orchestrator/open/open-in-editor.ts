@@ -90,10 +90,10 @@ function hasEditorAncestor(startPpid: number = process.ppid): boolean {
  *  env markers are stripped (TERM_PROGRAM=tmux, no CURSOR_TRACE_ID), so fall back to a
  *  process-ancestry probe rather than falsely concluding "external". */
 export function isInsideEditor(env: NodeJS.ProcessEnv = process.env): boolean {
-  if (/vscode|cursor/i.test(env.TERM_PROGRAM ?? "") || Boolean(env.CURSOR_TRACE_ID) || Boolean(env.VSCODE_PID) || Boolean(env.VSCODE_GIT_IPC_HANDLE)) {
+  if (/vscode|cursor/i.test(env.TERM_PROGRAM ?? "") || env.CURSOR_TRACE_ID || env.VSCODE_PID || env.VSCODE_GIT_IPC_HANDLE) {
     return true;
   }
-  if (Boolean(env.TMUX) || env.TERM_PROGRAM === "tmux") return hasEditorAncestor();
+  if (env.TMUX || env.TERM_PROGRAM === "tmux") return hasEditorAncestor();
   return false;
 }
 

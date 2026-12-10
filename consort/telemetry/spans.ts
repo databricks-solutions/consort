@@ -10,7 +10,7 @@
 import { randomBytes } from "node:crypto";
 import {
   GATE_SPAN_FIELDS,
-  GATE_SPAN_NAME,
+  type GATE_SPAN_NAME,
   RUN_SPAN_FIELDS,
   RUN_SPAN_NAME,
   TURN_SPAN_FIELDS,

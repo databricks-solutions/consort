@@ -124,18 +124,18 @@ export function executorDispatched(action: WorkflowAction): boolean {
   // build turns (navigator/driver) by role.
   if (!("buildMode" in action)) {
     // spec-author per-story ACs + architect-reviewer per-story + test-strategist: story-scoped.
-    if ((action.role === "spec-author" || action.role === "architect-reviewer" || action.role === "test-strategist") && "story" in action && !!action.story) {
+    if ((action.role === "spec-author" || action.role === "architect-reviewer" || action.role === "test-strategist") && "story" in action && action.story) {
       return true;
     }
     // dba is story-scoped in the per-story lane. (ux-designer is handled in the mode
     // block above — both establish and the per-story ia refinement carry a mode.)
-    if (action.role === "dba" && "story" in action && !!action.story) return true;
+    if (action.role === "dba" && "story" in action && action.story) return true;
     // ── BUILD LANE ─────────────────────────────────────────────────────────────────────────────
     // navigator RED + driver GREEN: the plain story turn (no mode/buildMode, carries a story) ,
     // exactly what nextBuildAction emits for `!testsWritten` / `!codeWritten`. RED runs lean; GREEN's
     // post-turn @build-cycle honest-GREEN verify needs a live Lakebase branch (cloud-gated proof),
     // but the dispatch path is identical.
-    if ((action.role === "navigator" || action.role === "driver") && "story" in action && !!action.story) {
+    if ((action.role === "navigator" || action.role === "driver") && "story" in action && action.story) {
       return true;
     }
     return false;
@@ -148,7 +148,7 @@ export function executorDispatched(action: WorkflowAction): boolean {
   if ("buildMode" in action && action.role === "navigator" && action.buildMode === "reconcile") {
     return true;
   }
-  if ("story" in action && !!action.story && "buildMode" in action) {
+  if ("story" in action && action.story && "buildMode" in action) {
     // The navigator ASSESS turns (assess / assess-deploy / assess-refactor): judgment turns verified
     // by their @build-cycle record + state-derived route (NO static artifact output), the first
     // consumers of the optional-output + no-required-primary contract. assess also declares the

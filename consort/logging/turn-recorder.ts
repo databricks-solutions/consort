@@ -541,7 +541,7 @@ function walk(dir: string, keep?: (abs: string) => boolean): string[] {
   for (const entry of readdirSync(dir)) {
     const abs = join(dir, entry);
     if (keep && !keep(abs)) continue;
-    let st;
+    let st: import("node:fs").Stats;
     try {
       st = statSync(abs);
     } catch {

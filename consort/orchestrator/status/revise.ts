@@ -191,7 +191,7 @@ export function clearStoryAcs(consortDir: string, featureId: string, story: stri
  *  (story_id undefined) count (feature-wide reflect defects), matching the driver's
  *  smellMatches semantics. Best-effort: an unreadable log reads as "none open". */
 export function hasOpenReflectSpecDefect(consortDir: string, story: string): boolean {
-  let log;
+  let log: ReturnType<typeof readSmellsLog>;
   try {
     log = readSmellsLog(consortDir);
   } catch {
@@ -206,7 +206,7 @@ export function hasOpenReflectSpecDefect(consortDir: string, story: string): boo
  *  a defect to the ux-designer (a user-facing AC whose surface the IA does not name). Same
  *  semantics as hasOpenReflectSpecDefect; best-effort. */
 export function hasOpenReflectIaDefect(consortDir: string, story: string): boolean {
-  let log;
+  let log: ReturnType<typeof readSmellsLog>;
   try {
     log = readSmellsLog(consortDir);
   } catch {
@@ -508,7 +508,7 @@ export function revisableSmellForStory(
   featureId: string,
   story: string,
 ): { smell: string; routedTo: "spec-author" | "test-strategist" | "architect-reviewer" | "ux-designer"; gate: "spec" | "test_list" | "architecture" | "ia" } | null {
-  let log;
+  let log: ReturnType<typeof readSmellsLog>;
   try {
     log = readSmellsLog(consortDir);
   } catch {

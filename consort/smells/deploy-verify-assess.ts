@@ -59,6 +59,7 @@ export function verifyFailureDigest(output: string, cap = 60): string[] {
   const seen = new Set<string>();
   for (const raw of output.split("\n")) {
     // eslint-disable-next-line no-control-regex
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: ESC (\u001b) is required to strip ANSI colour codes
     const line = raw.replace(/\u001b\[[0-9;]*m/g, "").trim(); // strip ANSI colour codes
     if (!line) continue;
     if (markers.some((re) => re.test(line)) && !seen.has(line)) {
@@ -134,7 +135,7 @@ export function classifyDeployVerifyTestSmell(
   migrationDirs: string[],
 ): { node_id: string; smell: string; fix: string }[] {
   if (failingNodeIds.length === 0) return [];
-  let violations;
+  let violations: ReturnType<typeof checkTestSmells>["violations"];
   try {
     violations = checkTestSmells({ projectDir, migrationDirs }).violations;
   } catch {

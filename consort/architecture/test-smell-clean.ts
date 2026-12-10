@@ -165,7 +165,7 @@ function walk(dir: string, keep: (abs: string) => boolean, out: string[] = []): 
   }
   for (const e of entries) {
     const abs = join(dir, e);
-    let st;
+    let st: import("node:fs").Stats;
     try {
       st = statSync(abs);
     } catch {
@@ -1086,7 +1086,7 @@ export function checkTestSmells(args: TestSmellArgs): TestSmellCleanResult {
         const hasFill = /\.fill\s*\(/.test(body);
         const hasSubmit =
           /getByRole\(\s*["']button["'][\s\S]{0,80}?\b(create|add|new|file|save|submit|register|record)\b/i.test(body) ||
-          /getByText\(\s*["'`\/][^)]{0,40}\b(create|add|new|file|save|submit|register)\b/i.test(body);
+          /getByText\(\s*["'`/][^)]{0,40}\b(create|add|new|file|save|submit|register)\b/i.test(body);
         const uniquenessSource = /randomUUID|crypto\b|Date\.now|\buuid\b|performance\.now|Math\.random|nanoid|new Date\(|getTime\(/i.test(body);
         if (hasFill && hasSubmit && !uniquenessSource) {
           push("fixed-key-e2e", rel, 1, "(file)", "a create-flow e2e spec with no per-run-unique key seed (crypto.randomUUID)");

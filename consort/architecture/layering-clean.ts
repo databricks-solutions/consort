@@ -49,7 +49,7 @@ function isTestFile(name: string): boolean {
 /** Recursively collect application source *.py files under `dir`, skipping
  *  vendor/test/migration dirs and test files. */
 function sourcePyFilesRec(dir: string, out: string[]): void {
-  let entries;
+  let entries: import("node:fs").Dirent[];
   try {
     entries = readdirSync(dir, { withFileTypes: true });
   } catch {

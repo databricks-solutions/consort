@@ -17,7 +17,7 @@ const RULES: Array<[RegExp, string]> = [
   // Databricks PAT.
   [/\bdapi[a-z0-9]{16,}\b/gi, "dapi***"],
   // Authorization: Bearer <token>  /  "Bearer <token>".
-  [/(Bearer\s+)[A-Za-z0-9._\-]+/gi, "$1***"],
+  [/(Bearer\s+)[A-Za-z0-9._-]+/gi, "$1***"],
   // KEY=VALUE / KEY: VALUE / "key":"value" for known-secret key names.
   [
     /\b(DB_PASSWORD|PGPASSWORD|DATABRICKS_TOKEN|DATABRICKS_CLIENT_SECRET|GITHUB_TOKEN|GH_TOKEN|CONSORT_TELEMETRY_TOKEN|password|passwd|secret|access[_-]?token|api[_-]?key)(["']?\s*[:=]\s*["']?)([^\s"'&,}]+)/gi,

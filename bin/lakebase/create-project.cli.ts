@@ -6,7 +6,7 @@
 // Output: JSON to stdout containing CreateProjectResult. Progress goes to
 // stderr.
 
-import { createProject, CreateProjectArgs } from "../../consort/lakebase/create-project.js";
+import { createProject, type CreateProjectArgs } from "../../consort/lakebase/create-project.js";
 import { setProjectExecutor } from "../../consort/config/consort-config-file.js";
 import { ALL_AGENT_ROLES, type SpawnableAgentRole } from "../../consort/config/agent-models.js";
 import { runCreateDoctorGate, formatGateBlockers } from "../../consort/lakebase/create-doctor-gate.js";

@@ -24,7 +24,7 @@
 
 import { existsSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
-import { type AgentLogEvent } from "./agent-log.js";
+import type { AgentLogEvent } from "./agent-log.js";
 
 /** Identity ignoring timestamp + token numbers, so a live design entry and its
  *  recorded original collapse (the original wins), while a genuinely-live turn the

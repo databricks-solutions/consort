@@ -313,7 +313,7 @@ export interface RequiredNfr {
   text: string;
 }
 
-const REQUIRED_NFR_ITEM_RE = /^\s*[-*]\s+\*{0,2}(R\d+)\*{0,2}\s*[:.)\-]?\s*(.*)$/;
+const REQUIRED_NFR_ITEM_RE = /^\s*[-*]\s+\*{0,2}(R\d+)\*{0,2}\s*[:.)-]?\s*(.*)$/;
 const PLAIN_LIST_ITEM_RE = /^\s*[-*]\s+(.*\S)\s*$/;
 
 /**

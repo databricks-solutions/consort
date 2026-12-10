@@ -27,7 +27,7 @@ import { spawnSync } from "node:child_process";
 import { parseCopilotOutput, parseCopilotLine, mapCopilotModel, copilotRoleContract, type CopilotTurnResult } from "./copilot-step-agent.js";
 import { recordAgentTranscript, type TurnTranscript } from "../drive/agent-transcript.js";
 import { spawnStreamingTurn, type StreamBackend } from "../drive/streaming-turn.js";
-import { type TurnMonitor } from "../turns/turn-monitor.js";
+import type { TurnMonitor } from "../turns/turn-monitor.js";
 
 export interface CopilotCommand {
   command: string;

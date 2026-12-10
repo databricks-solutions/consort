@@ -76,7 +76,7 @@ function pythonFilesUnder(dir: string, rootForRel: string): Array<{ abs: string;
   for (const name of entries) {
     if (name === "__pycache__" || name === ".pytest_cache") continue;
     const abs = join(dir, name);
-    let st;
+    let st: import("node:fs").Stats;
     try {
       st = statSync(abs);
     } catch {

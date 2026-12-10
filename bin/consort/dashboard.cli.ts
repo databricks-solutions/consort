@@ -342,7 +342,7 @@ async function main(): Promise<void> {
   }
   const spawnOpts = args.detach ? { env, stdio, detached: true as const } : { env, stdio };
 
-  let child;
+  let child: import("node:child_process").ChildProcess;
   if (server) {
     console.log(`Consort dashboard (prebuilt) → ${url}\n  project: ${projectDir}${args.recordDir ? `\n  record:  ${args.recordDir}` : ""}${args.detach ? "" : "\n  Ctrl-C to stop."}`);
     child = spawn("node", [server], { cwd: path.dirname(server), ...spawnOpts });

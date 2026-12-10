@@ -228,7 +228,7 @@ function readWorkflowState(consortDir: string): {
  *  so consort-next reuses the SAME reconciled view + derived phase as
  *  feature-status, and the two can never disagree (FEIP-8016/8017). */
 export function summarizeStories(consortDir: string, featureId: string): StoryStatusEntry[] {
-  let pipeline;
+  let pipeline: ReturnType<typeof readPipeline>;
   try {
     pipeline = readPipeline(consortDir, featureId);
   } catch {

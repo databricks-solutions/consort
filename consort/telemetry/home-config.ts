@@ -18,7 +18,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
-import { type TelemetryLevel } from "./allowlist.js";
+import type { TelemetryLevel } from "./allowlist.js";
 
 /** Overridable inputs, so tests isolate the config to a temp dir. */
 export interface HomeConfigDeps {

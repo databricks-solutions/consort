@@ -104,7 +104,7 @@ export const AGENT_LOG_EVENT_NAMES = Object.keys(EVENT_TEMPLATES) as AgentLogEve
 
 /** True when `name` is in the closed vocabulary. */
 export function isKnownEvent(name: string): name is AgentLogEventName {
-  return Object.prototype.hasOwnProperty.call(EVENT_TEMPLATES, name);
+  return  Object.hasOwn(EVENT_TEMPLATES, name);
 }
 
 /** The required slot names for an event = the `{{ placeholders }}` in its template. */

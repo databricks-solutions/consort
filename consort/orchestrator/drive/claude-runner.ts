@@ -39,7 +39,7 @@ import { resolveKitBinJs, kitRoot } from "../../config/kit-bin.js";
 import { readWorkflowState } from "@databricks-solutions/lakebase-scm-utils/lakebase";
 import { relocateStrayDesignArtifacts, malformedSiblingRoot } from "../../setup/stray-artifact-recovery.js";
 import type { WorkflowAction } from "./orchestrator-drive.js";
-import { type TurnMonitor } from "../turns/turn-monitor.js";
+import type { TurnMonitor } from "../turns/turn-monitor.js";
 import { spawnStreamingTurn, type StreamBackend } from "./streaming-turn.js";
 import { spawnCopilotStreaming, copilotBaseArgs, CopilotTurnError } from "../agents/copilot-runner.js";
 

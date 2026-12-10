@@ -455,7 +455,7 @@ async function main(): Promise<number> {
       // story back on the build lane – so recovering a story after a caught
       // false-GREEN never needs `rm -rf .consort/cycles/...` + hand-edits.
       if (!args.story) return usage("rebuild-story needs --story");
-      let r;
+      let r: ReturnType<typeof rebuildStory>;
       try {
         r = rebuildStory(consortDir, feature, args.story, {
           ...(args.approver ? { approver: args.approver } : {}),

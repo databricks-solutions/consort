@@ -89,7 +89,7 @@ export function runGateConformanceCli(argv: string[]): number {
     return 2;
   }
   const consortDir = args.consortDir ?? resolveConsortDir();
-  let report;
+  let report: ReturnType<typeof scanFeatureConformance>;
   try {
     // HEAL-THEN-CHECK: backfill each story.json's required narrative (asA/iWantTo/soThat)
     // from the authoritative story.md BEFORE scanning. story.md is the source of truth; a

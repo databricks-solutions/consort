@@ -3,7 +3,7 @@
 // child's stdout/stderr back to the parent (liveness preserved) AND captures it onto CliEffectError.
 
 import { describe, it, expect } from "vitest";
-import { spawnCmd, CliEffectError } from "../../consort/orchestrator/drive/claude-runner.js";
+import { spawnCmd, type CliEffectError } from "../../consort/orchestrator/drive/claude-runner.js";
 
 const node = process.execPath;
 

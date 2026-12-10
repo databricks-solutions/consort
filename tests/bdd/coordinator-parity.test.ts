@@ -41,7 +41,7 @@ const omissionsSection = (() => {
  * header of the SAME-OR-HIGHER level (so a `##` section spans its `###` children); for a step marker,
  * the next step marker OR the next header.
  */
-export function unmappedStartMdUnits(text: string, anchors: string[]): string[] {
+function unmappedStartMdUnits(text: string, anchors: string[]): string[] {
   const lines = text.split("\n");
   interface Unit {
     line: number;

@@ -158,7 +158,6 @@ function collectStoryJsons(fdir: string): Array<{ name: string; content: string 
     try {
       out.push({ name: s, content: readFileSync(p, "utf8") });
     } catch {
-      continue;
     }
   }
   return out;

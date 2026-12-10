@@ -57,7 +57,7 @@ function walk(dir: string, keep: (abs: string) => boolean, out: string[] = []): 
   }
   for (const e of entries) {
     const abs = join(dir, e);
-    let st;
+    let st: import("node:fs").Stats;
     try {
       st = statSync(abs);
     } catch {

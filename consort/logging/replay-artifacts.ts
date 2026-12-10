@@ -94,7 +94,7 @@ export function replayDesignTurn(args: ReplayArgs): boolean {
         return cp(join(replayDir, "planning", "feature-proposals.md"), join(consortDir, "planning", "feature-proposals.md"));
       }
       if (turn.mode === "breakdown") {
-        let ok = cp(join(cf, "feature-spec.json"), join(tf, "feature-spec.json"));
+        const ok = cp(join(cf, "feature-spec.json"), join(tf, "feature-spec.json"));
         cp(join(cf, "feature-spec.md"), join(tf, "feature-spec.md"));
         // Story stubs (story.{json,md}); NOT their acs (those are per-story turns).
         const storiesSrc = join(cf, "stories");
@@ -138,14 +138,14 @@ export function replayDesignTurn(args: ReplayArgs): boolean {
       // per-story (architect -> dba -> test-strategist); a corpus captured with the
       // DBA MUST replay this from disk, else the drive spawns the DBA live and can
       // diverge the schema the spec gate conforms against.
-      let ok = cp(join(cf, "db-design.json"), join(tf, "db-design.json"));
+      const ok = cp(join(cf, "db-design.json"), join(tf, "db-design.json"));
       cp(join(cf, "db-design.md"), join(tf, "db-design.md"));
       return ok;
     }
     case "test-strategist": {
       // Feature-level test list; the deterministic per-story scope (consort-test-list)
       // runs as the orchestrator's own effect right after this turn.
-      let ok = cp(join(cf, "test-list.json"), join(tf, "test-list.json"));
+      const ok = cp(join(cf, "test-list.json"), join(tf, "test-list.json"));
       cp(join(cf, "test-list.md"), join(tf, "test-list.md"));
       // Also bring the per-AC view if the corpus has it.
       const story = turn.story;
@@ -155,7 +155,7 @@ export function replayDesignTurn(args: ReplayArgs): boolean {
       return ok;
     }
     case "ux-designer": {
-      let ok = cp(join(replayDir, "design", "design-guide.json"), join(consortDir, "design", "design-guide.json"));
+      const ok = cp(join(replayDir, "design", "design-guide.json"), join(consortDir, "design", "design-guide.json"));
       cp(join(replayDir, "design", "design-guide.md"), join(consortDir, "design", "design-guide.md"));
       cp(join(replayDir, "design", "ia.md"), join(consortDir, "design", "ia.md"));
       return ok;

@@ -52,7 +52,7 @@ function walk(root: string, pred: (name: string) => boolean, out: string[] = [])
   for (const name of entries) {
     if (SKIP_DIRS.has(name)) continue;
     const abs = join(root, name);
-    let st;
+    let st: import("node:fs").Stats;
     try {
       st = statSync(abs);
     } catch {

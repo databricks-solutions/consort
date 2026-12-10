@@ -96,7 +96,7 @@ describe("withGatesLock: lock-busy retry + exhaustion", () => {
     makeFeatureDir();
     // Pre-create the lock to simulate a holder.
     writeFileSync(lockPath(), "999999");
-    let releasedOnAttempt = 2;
+    const releasedOnAttempt = 2;
     let attempts = 0;
     const sleep = (_ms: number): void => {
       attempts += 1;

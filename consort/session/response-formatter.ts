@@ -100,7 +100,6 @@ function checkSpecAuthorBreakdown(consortDir: string, featureId: string, v: Form
     try {
       storyJsons.push({ name: s, content: readFileSync(p, "utf8") });
     } catch {
-      continue;
     }
   }
   const indep = checkStoryIndependence(storyJsons);

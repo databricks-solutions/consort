@@ -2491,7 +2491,7 @@ export function commandsForAction(action: WorkflowAction, cfg: DriveEffectsConfi
       // Teardown first.
       return deployGateCmds(f, cfg, deployTarget);
 
-    case "deploy-verify-reverify":
+    case "deploy-verify-reverify": {
       // Re-verify after a FAILED feature deploy (issue #198): the gate's approve can
       // never clear stale failed evidence, so the drive re-runs deploy+verify ONCE.
       // Write the bound marker FIRST – its presence + a still-failing verdict on the
@@ -2502,6 +2502,7 @@ export function commandsForAction(action: WorkflowAction, cfg: DriveEffectsConfi
       fs.mkdirSync(dirname(markerFile), { recursive: true });
       fs.writeFileSync(markerFile, JSON.stringify({ routed_at: new Date().toISOString() }, null, 2) + "\n");
       return deployGateCmds(f, cfg, deployTarget);
+    }
 
     case "approve-deploy-gate":
       return [
