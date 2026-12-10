@@ -13,6 +13,9 @@ __pycache__
 
 # Project-specific
 node_modules/
+# Build output. NOT committed to git: it is built at publish and shipped in the npm
+# tarball (the release artifact). The Claude plugin resolves it from that package via
+# scripts/resolve-consort-root.sh; a scaffolded project resolves it via ./scripts/lk.
 dist/
 .env
 .env.*

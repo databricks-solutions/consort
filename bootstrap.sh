@@ -364,29 +364,37 @@ fi
 # owns the cache layout), registry-first. Always returns 0: every failure is a
 # hint, never a bootstrap failure.
 prewarm_toolkit() {
-  local CONSORT_ROOT LK KIT_VER SCM_VER
-  # `|| true` INSIDE the substitution: a missing cache dir makes ls exit 1, and
-  # under pipefail that would abort the script (the fresh-install case!).
-  CONSORT_ROOT="$(ls -d "$HOME/.claude/plugins/cache/databricks-solutions/consort"/*/dist 2>/dev/null | sort -V | tail -1 | sed 's#/dist$##' || true)"
-  # The lk shim ships with the SUBSTRATE package, not the kit's templates: in an
-  # installed plugin it lives under node_modules (the kit bundles scm-utils as a
-  # dependency; consort's own templates/project/common/scripts has NO lk).
-  LK="$CONSORT_ROOT/node_modules/@databricks-solutions/lakebase-scm-utils/templates/project/common/scripts/lk"
-  if [ -z "$CONSORT_ROOT" ] || [ ! -f "$LK" ]; then return 0; fi
-  KIT_VER="$(node -p "require('$CONSORT_ROOT/.claude-plugin/plugin.json').version" 2>/dev/null || true)"
-  SCM_VER="$(node -e 'const s=((require(process.argv[1]).dependencies)||{})["@databricks-solutions/lakebase-scm-utils"]||"";const m=s.match(/#v?(\d+\.\d+\.\d+)\b/)||s.match(/^v?(\d+\.\d+\.\d+)$/);process.stdout.write(m?m[1]:"")' "$CONSORT_ROOT/package.json" 2>/dev/null || true)"
-  if [ -z "$KIT_VER" ] || [ -z "$SCM_VER" ]; then
-    echo -e "  ${YELLOW}!${NC} Could not read the plugin's kit/substrate versions; /consort:start installs the toolkit on demand."
+  local PLUGIN_DIR CONSORT_ROOT LK KIT_VER SCM_VER
+  # Find the installed plugin CHECKOUT (source-only: it ships scripts/ + .claude-plugin,
+  # never a built dist/). `|| true` INSIDE the substitution: a missing cache dir makes
+  # ls exit 1, and under pipefail that would abort the script (the fresh-install case!).
+  PLUGIN_DIR="$(ls -d "$HOME/.claude/plugins/cache/databricks-solutions/consort"/*/ 2>/dev/null | sort -V | tail -1 | sed 's#/*$##' || true)"
+  if [ -z "$PLUGIN_DIR" ] || [ ! -f "$PLUGIN_DIR/scripts/resolve-consort-root.sh" ]; then return 0; fi
+  KIT_VER="$(node -p "require('$PLUGIN_DIR/.claude-plugin/plugin.json').version" 2>/dev/null || true)"
+  if [ -z "$KIT_VER" ]; then
+    echo -e "  ${YELLOW}!${NC} Could not read the plugin's kit version; /consort:start installs the toolkit on demand."
     return 0
   fi
-  echo "  Pre-downloading the Consort toolkit (kit v$KIT_VER + substrate v$SCM_VER), one-time…"
-  if LAKEBASE_KIT_PACKAGE="@databricks-solutions/consort" \
-     LAKEBASE_KIT_REF="v$KIT_VER" LAKEBASE_SCM_UTILS_REF="v$SCM_VER" \
-     bash "$LK" --warm; then
-    echo -e "  ${GREEN}✓${NC} Toolkit cached - a first project's setup skips the toolkit download"
-  else
+  echo "  Pre-downloading the Consort toolkit (kit v$KIT_VER), one-time…"
+  # Resolving the kit fetches + caches it from the npm package into the shared
+  # version-keyed cache (this IS the kit pre-warm), pulling the substrate (scm-utils)
+  # in alongside it as a dependency. One code path owns the cache layout.
+  CONSORT_ROOT="$(bash "$PLUGIN_DIR/scripts/resolve-consort-root.sh" 2>/dev/null || true)"
+  if [ -z "$CONSORT_ROOT" ] || [ ! -d "$CONSORT_ROOT/dist" ]; then
     echo -e "  ${YELLOW}!${NC} Toolkit pre-download failed; /consort:start installs it on demand (no action needed)."
+    return 0
   fi
+  # Warm the substrate's OWN version-keyed cache slot too (a project's ./scripts/lk
+  # resolves scm-utils under its own slot, keyed by LAKEBASE_SCM_UTILS_REF), via the lk
+  # shipped alongside the resolved kit in the cache.
+  LK="$(dirname "$CONSORT_ROOT")/lakebase-scm-utils/templates/project/common/scripts/lk"
+  SCM_VER="$(node -e 'const s=((require(process.argv[1]).dependencies)||{})["@databricks-solutions/lakebase-scm-utils"]||"";const m=s.match(/#v?(\d+\.\d+\.\d+)\b/)||s.match(/^v?(\d+\.\d+\.\d+)$/);process.stdout.write(m?m[1]:"")' "$CONSORT_ROOT/package.json" 2>/dev/null || true)"
+  if [ -f "$LK" ] && [ -n "$SCM_VER" ]; then
+    LAKEBASE_KIT_PACKAGE="@databricks-solutions/consort" \
+      LAKEBASE_KIT_REF="v$KIT_VER" LAKEBASE_SCM_UTILS_REF="v$SCM_VER" \
+      bash "$LK" --warm >/dev/null 2>&1 || true
+  fi
+  echo -e "  ${GREEN}✓${NC} Toolkit cached - a first project's setup skips the toolkit download"
 }
 
 echo

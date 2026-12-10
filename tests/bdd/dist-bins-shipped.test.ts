@@ -1,62 +1,97 @@
-// Release-artifact guard: every bin in package.json must be SHIPPED, i.e. its
-// dist/ target must be git-tracked. dist/ is .gitignore'd but the kit ships a
-// pre-built dist on every tag (force-added despite the ignore) because a consumer
-// install (npm install github:...#ref) skips the build – see scripts/prepare.mjs.
+// Release-artifact guard: every bin in package.json must be SHIPPED in the npm
+// release artifact (the published tarball), because that tarball is how the kit is
+// distributed. The Claude plugin bootstrap resolves the kit from this same package
+// (scripts/resolve-consort-root.sh), and a scaffolded project's ./scripts/lk resolves
+// a version-tag pin from the registry tarball. dist/ is NOT committed to git , it is
+// built at publish and shipped in the tarball , so this guard checks the TARBALL, not
+// git-tracked files.
 //
-// The defect this guards: when a new bin family landed (the sftdd/tdd CLIs), its
-// built output was gitignored and never force-added, so the shipped dist omitted
-// dist/scripts/sftdd/** entirely. `npm run build` produced the files locally, so
-// nothing on disk looked wrong, but a real consumer install was missing 48 of 75
-// bins – every /plan, /design, /build, /deploy backend. A disk-existence check
-// would NOT have caught it (the dev clone builds them); only a git-tracked check
-// does. So this test asks git, not the filesystem.
+// The defect class this guards: a new bin family lands under a dist/ path the package
+// `files` allowlist (or an .npmignore) does not ship, so a consumer install resolves a
+// kit missing those bins (the sftdd/tdd regression: 48 of 75 bins absent). A plain
+// disk-existence check would NOT catch it (a dev clone builds everything); only asking
+// what the tarball would actually contain does.
 
 import { describe, it, expect } from "vitest";
 import { execFileSync } from "node:child_process";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const REPO_ROOT = join(__dirname, "..", "..");
 
-/** The set of dist/ files git actually tracks (what a tag ships). */
-function trackedDistFiles(): Set<string> {
-  const out = execFileSync("git", ["ls-files", "dist"], { cwd: REPO_ROOT, encoding: "utf8" });
-  return new Set(out.split("\n").map((l) => l.trim()).filter(Boolean));
-}
+const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as {
+  bin: Record<string, string>;
+  files?: string[];
+};
+/** package.json bin targets, normalized to the repo-relative form ("dist/bin/...."). */
+const binTargets = Object.entries(pkg.bin).map(
+  ([name, p]) => [name, p.replace(/^\.\//, "")] as const,
+);
 
-describe("shipped release artifact: every package.json bin is git-tracked in dist/", () => {
-  it("no bin target is missing from the shipped (git-tracked) dist", () => {
-    const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as {
-      bin: Record<string, string>;
-    };
-    const tracked = trackedDistFiles();
-    const bins = Object.entries(pkg.bin);
-    expect(bins.length).toBeGreaterThan(0);
+describe("shipped release artifact: npm packaging ships every package.json bin", () => {
+  it("declares at least one bin", () => {
+    expect(binTargets.length).toBeGreaterThan(0);
+  });
 
-    // The kit now declares ONLY its own bins (all under ./dist/...). Substrate/SCM
-    // bins live in @databricks-solutions/lakebase-scm-utils and are resolved by lk
-    // (and the driver) from that package's own dist, so they are validated there,
-    // never redeclared here. Normalize the bin path
-    // ("./dist/bin/consort/intake.cli.js") to the repo-relative form git ls-files
-    // emits ("dist/bin/consort/intake.cli.js").
-    const missing = bins
-      .map(([name, p]) => [name, p.replace(/^\.\//, "")] as const)
-      .filter(([, p]) => !tracked.has(p));
+  // STATIC guarantee (build-free, reliable in any checkout): the `files` allowlist
+  // ships all of dist/, and every bin lives under dist/, so none can be silently
+  // dropped by a gitignore-style omission. This is the npm-era equivalent of the old
+  // git-tracked check , it does not depend on a built dist being present.
+  it("ships the whole dist/ tree via the package `files` allowlist", () => {
+    expect(pkg.files, "package.json must declare a `files` allowlist").toBeDefined();
+    expect(pkg.files).toContain("dist");
+  });
 
+  it("every bin target lives under dist/ (so the `dist` files entry covers it)", () => {
+    const outside = binTargets.filter(([, p]) => !p.startsWith("dist/"));
+    expect(
+      outside,
+      `these bins are NOT under dist/, so the \`files: ["dist"]\` entry does not ship them:\n` +
+        outside.map(([n, p]) => `  ${n} -> ${p}`).join("\n"),
+    ).toEqual([]);
+  });
+
+  it("no .npmignore carves bins back out of the shipped tree", () => {
+    // An .npmignore would re-exclude paths the `files` allowlist includes. The package
+    // intentionally has none; if one is added it must not shadow a bin path.
+    const npmignore = join(REPO_ROOT, ".npmignore");
+    if (!existsSync(npmignore)) return; // the expected state
+    const patterns = readFileSync(npmignore, "utf8")
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith("#"));
+    const shadowed = binTargets.filter(([, p]) =>
+      patterns.some((pat) => p === pat || p.startsWith(pat.replace(/\/$/, "") + "/")),
+    );
+    expect(
+      shadowed,
+      `.npmignore excludes these bin paths from the tarball:\n` +
+        shadowed.map(([n, p]) => `  ${n} -> ${p}`).join("\n"),
+    ).toEqual([]);
+  });
+
+  // STRONG check (runs only when a built dist is on disk , dev clone or post-build CI):
+  // ask npm what the tarball would actually contain and assert every bin is in it.
+  // Skipped in a bare checkout so the suite never forces a build.
+  it("the npm tarball contains every bin (when dist is built)", () => {
+    if (!existsSync(join(REPO_ROOT, "dist", "bin"))) {
+      return; // no built dist here; the static checks above still hold
+    }
+    // --ignore-scripts keeps prepack/prepare from polluting stdout, so --json is clean.
+    const raw = execFileSync(
+      "npm",
+      ["pack", "--dry-run", "--json", "--ignore-scripts"],
+      { cwd: REPO_ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+    );
+    const json = raw.slice(raw.indexOf("[")); // tolerate any leading noise
+    const entries = JSON.parse(json) as Array<{ files: Array<{ path: string }> }>;
+    const shipped = new Set(entries.flatMap((e) => e.files.map((f) => f.path)));
+    const missing = binTargets.filter(([, p]) => !shipped.has(p));
     expect(
       missing,
-      `these bins are declared in package.json but their dist target is NOT git-tracked, ` +
-        `so a consumer install (which skips the build) ships them broken. Rebuild + ` +
-        `\`git add -f\` the dist targets:\n` +
+      `these bins are declared in package.json but the npm tarball would NOT ship them ` +
+        `(rebuild dist, or fix the \`files\`/.npmignore config):\n` +
         missing.map(([n, p]) => `  ${n} -> ${p}`).join("\n"),
     ).toEqual([]);
   });
 });
-
-// The shipped step MANIFESTS are runtime DATA, but unlike the bins they are NOT
-// standalone dist files: step-manifest.ts imports them as JSON modules, so the bundler
-// INLINES them into the built dist/scripts/sftdd/*.cli.js. There is therefore no
-// per-manifest dist twin to track – the guarantee that a consumer install can load them
-// is that they are inlined into the shipped bundle. That is asserted where it belongs:
-// step-manifest.test.ts loads SHIPPED_MANIFESTS + validates each against the schema.
-// (A directory-scan guard here would be checking a path that no longer exists.)
