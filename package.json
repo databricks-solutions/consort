@@ -200,7 +200,7 @@
     "@modelcontextprotocol/sdk": "^1.0.0",
     "@types/adm-zip": "^0.5.7",
     "@types/js-yaml": "^4.0.9",
-    "@types/node": "^22.10.0",
+    "@types/node": "^26.6.11",
     "@types/pg": "^8.20.0",
     "@types/tar": "^6.1.13",
     "@vitest/coverage-v8": "^2.1.9",
