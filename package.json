@@ -177,7 +177,7 @@
   },
   "dependencies": {
     "@databricks-solutions/lakebase-scm-utils": "0.3.20",
-    "@databricks/appkit": "^0.38.1",
+    "@databricks/appkit": "^0.107.1",
     "@databricks/lakebase": "^0.4.0",
     "adm-zip": "^0.5.16",
     "find-java-home": "^2.0.0",
