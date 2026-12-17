@@ -185,7 +185,7 @@
     "pg": "^8.20.0",
     "tar": "^7.4.3",
     "tree-kill": "^1.2.2",
-    "tweetsodium": "^0.0.5"
+    "tweetsodium": "^0.0.6"
   },
   "peerDependencies": {
     "@modelcontextprotocol/sdk": "^1.0.0"
