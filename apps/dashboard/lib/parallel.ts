@@ -126,8 +126,16 @@ function eventMentionsFeature(e: { metadata?: unknown; message?: unknown }, feat
  *  IS the main project, so its turns come from the main source, which reads a live-index turn's
  *  produced files (app code included) from the project at HEAD; the mirror reader cannot. */
 export function laneTurnSource<S>(laneId: string | null, main: S): S | ReplaySource {
-  if (!laneId) return main;
+  const lane = laneMirror(laneId);
+  return lane ? new ReplaySource(lane.recordDir, /* volatile */ true) : main;
+}
+
+/** The lane entry for `laneId` only when it is a REAL lane mirror (`.consort/lanes/<slug>`, its artifacts
+ *  under `recorded-artifacts/`). A SHARED-corpus lane (a serial sprint: every lane records into the main
+ *  `.consort`) and an unknown id return undefined: read the main project. The one place every lane-aware
+ *  route asks "is this a mirror?", so none can read a shared lane as a mirror again. */
+export function laneMirror(laneId: string | null): { featureId: string; recordDir: string } | undefined {
+  if (!laneId) return undefined;
   const lane = readLaneManifest()?.lanes.find((l) => l.featureId === laneId);
-  if (!lane || lane.sharedCorpus) return main;
-  return new ReplaySource(lane.recordDir, /* volatile */ true);
+  return lane && !lane.sharedCorpus ? lane : undefined;
 }

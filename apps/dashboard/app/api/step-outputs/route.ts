@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveSource } from "@/lib/sources";
-import { ReplaySource } from "@/lib/sources/replay";
-import { readLaneManifest } from "@/lib/consort";
+import { laneTurnSource } from "@/lib/parallel";
 import type { SourceMode } from "@/lib/source";
 
 export const dynamic = "force-dynamic";
@@ -28,11 +27,11 @@ export async function GET(req: NextRequest) {
     // trusted manifest, never the query), so a feature track's phase → artifacts drill-down is scoped
     // to that feature.
     const laneId = params.get("lane");
-    let source = resolveSource(requested).source;
-    if (laneId) {
-      const lane = readLaneManifest()?.lanes.find((l) => l.featureId === laneId);
-      if (lane) source = new ReplaySource(lane.recordDir, /* volatile */ true);
-    }
+    // A SHARED-corpus lane (a serial sprint: every lane records into the main .consort) reads the main
+    // live source; only a real lane mirror is a ReplaySource. Reading a shared lane as a replay looked
+    // under recorded-artifacts/, which a live corpus does not have, so its tests showed as "none authored".
+    const main = resolveSource(requested).source;
+    const source: typeof main = laneTurnSource(laneId, main);
 
     // Gated on the capability + method presence, not on `mode === "replay"`, so a future live
     // source that can surface step outputs gets this for free and one that can't isn't asked.

@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { consortDir, isSafeSegment, readLaneManifest } from "@/lib/consort";
+import { consortDir, isSafeSegment } from "@/lib/consort";
+import { laneMirror } from "@/lib/parallel";
 import { resolveContained } from "@/lib/safepath";
 import { inScope, deriveColumns } from "@/lib/story-scope";
 
@@ -279,12 +280,12 @@ export async function GET(req: NextRequest) {
   const laneId = req.nextUrl.searchParams.get("lane");
   let logDir = consortDir();
   let artifactDir = consortDir();
-  if (laneId) {
-    const lane = readLaneManifest()?.lanes.find((l) => l.featureId === laneId);
-    if (lane) {
-      logDir = lane.recordDir;
-      artifactDir = join(lane.recordDir, "recorded-artifacts");
-    }
+  // A shared-corpus lane (a serial sprint) IS the main project: only a real lane mirror splits the roots.
+  // Reading a shared lane's captures under recorded-artifacts/ found no db-design and no snapshots.
+  const lane = laneMirror(laneId);
+  if (lane) {
+    logDir = lane.recordDir;
+    artifactDir = join(lane.recordDir, "recorded-artifacts");
   }
 
   const design = readDbDesign(feature, artifactDir);

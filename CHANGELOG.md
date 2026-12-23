@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.62] - 2026-12-23
+
+**Dashboard fixes for serial sprints and shipped features.** Found on a fresh 0.4.61 StockFlow run. No kit
+runtime change; still requires `@databricks-solutions/lakebase-scm-utils` 0.3.22.
+
+### Fixed
+- **A story's test list and "tables as of" were empty on a serial sprint.** A serial sprint's lanes record into
+  the main `.consort` corpus (`sharedCorpus`), but the story-tests, step-outputs and story-tables routes read
+  every lane as a per-lane mirror and looked in a lane folder that does not exist ("No tests authored for this
+  story yet", "no db-design.json"). One helper, `laneMirror`, now decides whether a lane has its own corpus; a
+  shared-corpus lane reads the main corpus, a parallel lane still reads its mirror.
+- **The Shipped cell stayed dark after a feature's merge.** The Release Engineer's `shipped` milestone now
+  marks the Shipped node reached in the topology fold, so the feature's phase row lights Shipped (steady, not
+  running) once the merge lands. Clicking it still opens the artifact list.
+- **The orchestrator card's promote pill kept flashing on a shipped feature.** A gate pill now flashes only
+  while that gate is surfaced and awaiting you, the same rule the card's own waiting state reads; an approved
+  gate stays reached without flashing.
+
 ## [0.4.61] - 2026-12-22
 
 **Parallel feature development.** Consort now builds several features at once, each in its own isolated lane,

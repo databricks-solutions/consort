@@ -89,7 +89,7 @@ export function WorkflowGraph({
     : null;
   const gateState = new Map(state.gates.map((g: GateInfo) => [g.name, g.status]));
 
-  // The terminal "shipped" node maps to no phase, so the topology fold never lights it — it is the
+  // The terminal "shipped" node is a milestone the fold marks REACHED (never active) — it is the
   // merge's DESTINATION. The promote lane's MERGE sub-step IS the act of shipping, so:
   //   merging      → the active spine node advances Promote → Shipped, in the merge agent's colour
   //   shipped/done → Shipped stays lit STEADILY (no pulse) in the orchestrator's slate

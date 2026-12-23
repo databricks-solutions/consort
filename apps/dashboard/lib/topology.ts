@@ -155,6 +155,10 @@ export const PHASE_TO_NODE: Record<string, string> = {
   // ship
   deploy: "deploy",
   promote: "promote",
+  // shipped: the Release Engineer's terminal milestone once the merge lands (phase.start shipped, the
+  // close a feature drive and sprint-close both emit). It marks the Shipped node REACHED; it is never
+  // a running node (deriveTopology ends its active-node walk on it).
+  shipped: "shipped",
 };
 
 // Which gate node reflects which gate name in the run's gate state. Derived from the ONE gate

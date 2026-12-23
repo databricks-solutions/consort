@@ -1014,6 +1014,7 @@ describe("topology — the intended workflow (lanes, steps, nodes)", () => {
         "revise-rebase": "build",
         deploy: "deploy",
         promote: "promote",
+        shipped: "shipped",
       });
     });
   });

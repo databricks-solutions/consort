@@ -315,6 +315,8 @@ function deriveTopology(
       continue; // no phase to reason about; keep looking back
     }
     const node = nodeForPhase(phase);
+    // Shipped is a milestone, not work: once reached, nothing is running for this feature.
+    if (node === "shipped") break;
     if (node) {
       activeNode = node;
       break;

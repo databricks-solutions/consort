@@ -294,6 +294,9 @@ export function OrchestratorLane({
         {GATE_ORDER.map((g) => {
           const st = gateStatus[g];
           const isFocus = !noFold && focus.kind === "gate" && focus.gate === g;
+          // Only a SURFACED gate (a live park awaiting you) pulses, the same rule as the card's `waiting`.
+          // An APPROVED focus gate is a finished phase's locus (a shipped run rests on its promote gate).
+          const parkedHere = isFocus && focus.status === "surfaced";
           const reached = st === "approved" || st === "pending" || isFocus;
           const border = reached ? "var(--status-gate)" : "var(--border-default)";
           const color = reached ? "var(--status-gate-text)" : "var(--text-faint)";
@@ -310,7 +313,7 @@ export function OrchestratorLane({
                 textTransform: "uppercase",
                 letterSpacing: "0.03em",
                 opacity: st || isFocus ? 1 : 0.5,
-                ...(isFocus ? { animation: "lightflash 1.1s ease-in-out infinite" } : {}),
+                ...(parkedHere ? { animation: "lightflash 1.1s ease-in-out infinite" } : {}),
               }}
             >
               {g}

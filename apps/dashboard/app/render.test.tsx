@@ -974,6 +974,29 @@ describe("render — DrilldownPanel", () => {
   });
 });
 
+describe("OrchestratorLane gate pills flash only while parked at a SURFACED gate", () => {
+  // A shipped run rests on its approved promote gate (focus gate/promote/approved): the promote pill
+  // stays reached but must not flash, the same rule the card's own `waiting` reads.
+  const at = (status: "surfaced" | "approved"): DashboardState => ({
+    ...state,
+    runPosition: state.runPosition ?? { feature: state.feature, story: null, phase: state.phase, lane: state.lane, locus: { kind: "idle" } },
+    features: state.features ?? [],
+    focus: { kind: "gate", gate: "promote", status } as DashboardState["focus"],
+  });
+  const promotePill = (s: DashboardState): string =>
+    renderToStaticMarkup(<OrchestratorLane state={s} />).match(/<span title="promote gate[^>]*>/)?.[0] ?? "";
+
+  it("flashes the promote pill while the promote gate awaits you", () => {
+    expect(promotePill(at("surfaced"))).toContain("lightflash");
+  });
+
+  it("rests the promote pill once the promote gate is approved (shipped)", () => {
+    const pill = promotePill(at("approved"));
+    expect(pill).not.toBe("");
+    expect(pill).not.toContain("lightflash");
+  });
+});
+
 // ---------------------------------------------------------------------------
 // The card→inputs MAP, enforced dynamically. Every STATE-consuming card is rendered through
 // `guardedProjection(state, id)`: the guard throws the moment a card reads a DashboardState field it

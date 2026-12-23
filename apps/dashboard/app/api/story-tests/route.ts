@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveSource } from "@/lib/sources";
-import { ReplaySource } from "@/lib/sources/replay";
-import { readLaneManifest } from "@/lib/consort";
+import { laneTurnSource } from "@/lib/parallel";
 import type { SourceMode } from "@/lib/source";
 
 export const dynamic = "force-dynamic";
@@ -42,11 +41,11 @@ export async function GET(req: NextRequest) {
     // sprint story built in a lane shows its own authored tests. The path is the trusted manifest's, so
     // an unknown lane id simply falls through to the main source.
     const laneId = req.nextUrl.searchParams.get("lane");
-    let source = resolveSource(requested).source;
-    if (laneId) {
-      const lane = readLaneManifest()?.lanes.find((l) => l.featureId === laneId);
-      if (lane) source = new ReplaySource(lane.recordDir, /* volatile */ true);
-    }
+    // A SHARED-corpus lane (a serial sprint: every lane records into the main .consort) reads the main
+    // live source; only a real lane mirror is a ReplaySource. Reading a shared lane as a replay looked
+    // under recorded-artifacts/, which a live corpus does not have, so its tests showed as "none authored".
+    const main = resolveSource(requested).source;
+    const source: typeof main = laneTurnSource(laneId, main);
 
     // The paths are `.consort/`-relative (artifactAtHead / stepOutputContent both resolve under the
     // project's `.consort/` dir and drop the prefix), never project-root-relative.

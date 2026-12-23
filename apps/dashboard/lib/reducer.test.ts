@@ -179,6 +179,24 @@ describe("fold — topology", () => {
     expect(JSON.parse(JSON.stringify(t))).toEqual(t);
     for (const v of t.passedNodes) expect(typeof v).toBe("string");
   });
+
+  it("marks Shipped reached (never active) once the merge's shipped milestone lands", () => {
+    // The close a feature drive and sprint-close emit after the merge. The phase strip lights a cell
+    // only from passedNodes, so an unmapped `shipped` left the Shipped cell dark on a merged feature.
+    const close = [
+      ev("phase.start", { phase: "promote", feature_id: "F1" }, { role: "release-engineer" }),
+      ev("phase.end", { phase: "promote", outcome: "complete", feature_id: "F1" }, { role: "release-engineer" }),
+      ev("phase.start", { phase: "shipped", feature_id: "F1" }, { role: "release-engineer" }),
+    ];
+    // sprint-close's lane close ends on the milestone itself; a feature drive adds the workflow end.
+    for (const events of [close, [...close, ev("phase.end", { phase: "workflow", outcome: "complete", feature_id: "F1" })]]) {
+      const t = fold(events, snap()).topology;
+      expect(t.passedNodes).toContain("shipped");
+      expect(t.activeNode).toBeNull();
+    }
+    // Before the milestone, Shipped is not reached.
+    expect(fold(close.slice(0, 2), snap()).topology.passedNodes).not.toContain("shipped");
+  });
 });
 
 describe("fold — time-travel window", () => {
