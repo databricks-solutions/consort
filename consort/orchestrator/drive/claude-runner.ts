@@ -77,6 +77,18 @@ export interface ParsedArgs {
   /** Halt the running drive + its whole process tree (reads the pid the drive
    *  recorded for ITSELF in .consort/drive.pid; issue #204.3). */
   stop?: boolean;
+  /** Parallel MODE: fan `--features` out concurrently, each in its own lane. The phase is `--only`
+   *  (design|build|deploy) or, with none, the whole flow (sprint). This drive is then the
+   *  COORDINATOR (it delegates to runParallelFeatures + spawns per-lane leaf drives); it does not
+   *  claim/drive a feature itself. The ONE door for parallel work – there is no separate CLI. */
+  parallel?: boolean;
+  /** Comma-separated feature ids to fan out under --parallel (e.g. "F2-x,F3-y,F4-z"). */
+  features?: string;
+  /** Max in-flight lanes under --parallel (default: build.parallelFeatureLaneCap, else 2). */
+  cap?: number;
+  /** --parallel design / from-scratch sprint: git ref to fork each new feature branch from
+   *  (default: the project's current HEAD). Harmless when the branch already exists. */
+  baseRef?: string;
 }
 
 /** A deterministic CLI effect (a kit SCM bin – wait-ci / merge / prepare-pr / deploy ,

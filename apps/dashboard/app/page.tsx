@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useFoldedState } from "./useFoldedState";
 import { Transport } from "./Transport";
-import type { ActivityTimeline } from "./AgentLogReplay";
+import type { ActivityTimeline, ActivityLine, TimelineTurn } from "./AgentLogReplay";
 import { WorkflowGraph } from "./WorkflowGraph";
 import { LaneGraph } from "./LaneGraph";
 import { DrilldownPanel, type DrilldownTarget, type DrilldownReveal } from "./DrilldownPanel";
@@ -11,10 +11,14 @@ import { BacklogPanel } from "./BacklogPanel";
 import { FeatureStatusSection } from "./FeatureStatusSection";
 import { StoryTestsLightbox } from "./StoryTestsLightbox";
 import { OrchestratorLane } from "./OrchestratorLane";
+import { SprintTracks, type ParallelView } from "./SprintTracks";
+import { mergeLaneStatus, mergeLaneVitals, sharedLogEventKeeper } from "./sprint-status";
 import { DriftBanner, SidePane, modeFromUrl } from "./board-parts";
 import { ActivityDock } from "./ActivityDock";
 import { useTheme } from "./useTheme";
-import type { DashboardState } from "@/lib/types";
+import { pollSerially } from "./poll-serially";
+import type { DashboardState, AgentLogEvent } from "@/lib/types";
+import { RECENT_EVENT_TAIL } from "@/lib/reducer";
 import { cardState, viewCtxOf } from "@/lib/card-inputs";
 import { colorForRole, font, radius } from "@/lib/theme";
 import { isOuterLoopStep } from "@/lib/topology";
@@ -22,6 +26,90 @@ import { isOuterLoopStep } from "@/lib/topology";
 // The usage UNIT shown for the run's compute: token counts (default) or dollar cost. Toggled by
 // the header "usage:" control; drives both the run-vitals metric and the per-agent contribution bar.
 type CostMode = "tokens" | "cost";
+
+// Merge N parallel-lane timelines into ONE consolidated sprint timeline, ordered by WALL-CLOCK at the
+// TURN level: each turn's lines stay contiguous (so the step panel's start/count still work), the
+// turns interleave by `tsStart`, and every line + turn is tagged with its feature. Crossing a turn
+// boundary on the scrubber therefore moves to the next chronological turn – which may be another
+// feature, badged `[Fn]` – exactly the "follow the playhead's current turn" model.
+function mergeLaneTimelines(perLane: { featureId: string; tl: ActivityTimeline }[]): ActivityTimeline {
+  type Block = { tsStart: string | null; turn: TimelineTurn; lines: ActivityLine[] };
+  const blocks: Block[] = [];
+  for (const { featureId, tl } of perLane) {
+    for (const t of tl.turns) {
+      const lines = tl.lines.slice(t.startLine, t.startLine + t.lineCount).map((l) => ({ ...l, featureId }));
+      blocks.push({ tsStart: t.tsStart, turn: { ...t, featureId }, lines });
+    }
+  }
+  blocks.sort((a, b) => (Date.parse(a.tsStart ?? "") || 0) - (Date.parse(b.tsStart ?? "") || 0));
+  const lines: ActivityLine[] = [];
+  const turns: TimelineTurn[] = [];
+  for (const b of blocks) {
+    const startLine = lines.length;
+    for (const l of b.lines) lines.push({ ...l, idx: lines.length });
+    turns.push({ ...b.turn, startLine, lineCount: b.lines.length });
+  }
+  for (let i = 0; i < turns.length; i++) turns[i].tsEnd = turns[i + 1]?.tsStart ?? turns[i].tsStart;
+  return { total: lines.length, lines, turns };
+}
+
+// Merge N lanes' raw event logs into ONE consolidated recent tail, each event tagged with its feature,
+// filtered to the wall-clock playhead (events at or before it; all of them at the live edge) and cut to
+// the recent tail – the shape the EventTicker renders, so the agent-log stream shows every feature's
+// events interleaved, `[Fn]`-tagged, scrubbing with the one playhead. `recentTurns` is the aligned turn
+// ordinal per event (from each lane's timeline, which pairs event→turn) – null where an event begins no
+// turn – so the ticker shows the clickable `#N` that opens that lane's turn.
+function mergeLaneEvents(
+  laneEvents: { featureId: string; events: AgentLogEvent[] }[],
+  laneTimelines: { featureId: string; tl: ActivityTimeline }[],
+  playheadMs: number | null,
+  featureFilter: string | null,
+): { events: AgentLogEvent[]; recentTurns: (number | null)[] } {
+  // Per feature: the turn-START event index → that turn's ordinal (the `#N` marker position). Only a
+  // REAL recorded turn-start earns a `#N`: a segment with a `label` is that turn's OWN agent, whereas a
+  // woven milestone (a test-strategist/deploy event folded into a neighbour's turn) has label=null and
+  // carries the ENCLOSING turn's ordinal – tagging it would put `#6` on a test-strategist row while
+  // `/api/turn/6` opens the enclosing navigator turn (the reported mismatch). First segment per ordinal.
+  const ordByFeature = new Map<string, Map<number, number>>();
+  for (const { featureId, tl } of laneTimelines) {
+    const m = new Map<number, number>();
+    const seen = new Set<number>();
+    for (const t of tl.turns) {
+      if (t.eventIndex == null || t.label == null || seen.has(t.ordinal)) continue;
+      seen.add(t.ordinal);
+      m.set(t.eventIndex, t.ordinal);
+    }
+    ordByFeature.set(featureId, m);
+  }
+  const all: { e: AgentLogEvent; ord: number | null }[] = [];
+  // In a serial sprint every lane shares ONE event log, so each lane returns every feature's events. Keep
+  // each event once, under the feature it belongs to: skip an event tagged with ANOTHER feature, and keep
+  // an untagged one only the first time it is seen. (A real parallel lane's events carry its own feature,
+  // so this is a no-op there.) The original index `i` is kept, so the `#N` turn markers still line up.
+  const keep = sharedLogEventKeeper();
+  for (const { featureId, events } of laneEvents) {
+    if (featureFilter && featureId !== featureFilter) continue; // the feature-filter toggle
+    const m = ordByFeature.get(featureId);
+    events.forEach((e, i) => {
+      if (!keep(featureId, e)) return;
+      // An event tagged with no feature (sprint planning, the orchestrator's own beats) belongs to no
+      // lane: show it unbadged and open its turn from the main corpus, never under whichever lane came first.
+      const tagged = ((e.metadata ?? {}) as Record<string, unknown>).feature_id;
+      const own = typeof tagged === "string" && tagged.length > 0 ? featureId : undefined;
+      all.push({ e: { ...e, featureId: own } as AgentLogEvent, ord: own ? (m?.get(i) ?? null) : null });
+    });
+  }
+  const scoped =
+    playheadMs == null
+      ? all
+      : all.filter(({ e }) => {
+          const t = Date.parse(e.timestamp);
+          return !Number.isFinite(t) || t <= playheadMs;
+        });
+  scoped.sort((a, b) => (Date.parse(a.e.timestamp) || 0) - (Date.parse(b.e.timestamp) || 0));
+  const tail = scoped.slice(-RECENT_EVENT_TAIL);
+  return { events: tail.map((x) => x.e), recentTurns: tail.map((x) => x.ord) };
+}
 
 export default function Home() {
   // `at` drives time travel: null follows the live edge, a number pins the fold there.
@@ -69,22 +157,50 @@ export default function Home() {
   // appearing and the scrubber's total grows — otherwise the line scrubber freezes at the empty/stale
   // total it had at load. While following the live edge, the playhead tracks the newest step; once the
   // user scrubs back, `followLineEdge` is false and the playhead holds where they left it.
+  // The lane feature ids of the active parallel fan-out (stable key for the effect below). When
+  // present, the timeline is the CONSOLIDATED merge of the lanes' timelines (feature-tagged); else the
+  // single main corpus. Derived each render; the join is the effect's dependency so it only re-subscribes
+  // when the lane set changes, not on every poll.
+  const parallelKey = state?.parallel?.lanes.map((l) => l.featureId).join(",") ?? "";
   useEffect(() => {
     let alive = true;
+    const accept = (t: ActivityTimeline) => {
+      if (!alive) return;
+      setTimeline((prev) => (prev && prev.total === t.total && prev.lines.length === t.lines.length ? prev : t));
+      if (followLineEdge.current) setLineAt(t.total); // pinned to the newest step
+    };
     const pull = () => {
+      const features = parallelKey ? parallelKey.split(",") : [];
+      if (features.length > 0) {
+        // Consolidated sprint log: fetch each lane's timeline and merge by wall-clock (mergeLaneTimelines),
+        // so the event steps show every feature's agents interleaved, each badged with its feature.
+        return Promise.all(
+          features.map((f) =>
+            fetch(`/api/activity-timeline?lane=${encodeURIComponent(f)}`)
+              .then((r) => r.json())
+              .then((d: { available?: boolean } & ActivityTimeline) => ({ featureId: f, d })),
+          ),
+        )
+          .then((results) => {
+            if (!alive) return;
+            const perLane = results.filter((r) => r.d?.available).map((r) => ({ featureId: r.featureId, tl: r.d as ActivityTimeline }));
+            setLaneTimelines(perLane); // kept raw too, for the event-log's per-lane event→turn ordinals
+            if (perLane.length > 0) accept(mergeLaneTimelines(perLane));
+          })
+          .catch(() => {
+            /* best-effort */
+          });
+      }
+      setLaneTimelines((prev) => (prev.length === 0 ? prev : [])); // non-parallel: no per-lane timelines
       const q = mode ? `?mode=${mode}` : "";
-      fetch(`/api/activity-timeline${q}`)
+      return fetch(`/api/activity-timeline${q}`)
         .then((r) => r.json())
         .then((d: { available?: boolean } & ActivityTimeline) => {
           if (!alive) return;
           if (d.available) {
-            // Only swap the timeline object when it ACTUALLY GREW/CHANGED. The poll fires every 2s and
-            // a fresh object reference re-renders the whole board (15k+ lines) — pure jank while the
-            // user is scrubbing a run that isn't growing. Keep the prior reference when total + line
-            // count are unchanged so a STATIC run never re-renders on the poll (smooth scrub); a LIVE
-            // run still updates the instant new turns/steps arrive.
-            setTimeline((prev) => (prev && prev.total === d.total && prev.lines.length === d.lines.length ? prev : d));
-            if (followLineEdge.current) setLineAt(d.total); // pinned to the newest step
+            // Only swap the timeline object when it ACTUALLY GREW/CHANGED (see accept): a fresh reference
+            // re-renders the whole board, pure jank while scrubbing a static run; a LIVE run still updates.
+            accept(d);
           } else {
             setTimeline((prev) => (prev === null ? prev : null));
           }
@@ -93,13 +209,56 @@ export default function Home() {
           /* best-effort */
         });
     };
-    pull();
-    const h = setInterval(pull, 2000);
+    const stop = pollSerially(pull, 2000);
     return () => {
       alive = false;
-      clearInterval(h);
+      stop();
     };
-  }, [mode]);
+  }, [mode, parallelKey]);
+
+  // Each lane's raw event log, for the CONSOLIDATED agent-log stream (merged + feature-tagged below).
+  // Polled only during a fan-out (keyed on the lane set); empty otherwise, so a non-parallel project's
+  // event log is the single-corpus stream exactly as before.
+  const [laneEvents, setLaneEvents] = useState<{ featureId: string; events: AgentLogEvent[] }[]>([]);
+  // The raw per-lane timelines (kept alongside the merged one), so the consolidated event log can map
+  // each event to its lane turn ordinal for the clickable `#N`.
+  const [laneTimelines, setLaneTimelines] = useState<{ featureId: string; tl: ActivityTimeline }[]>([]);
+  // The consolidated event log's feature filter: null = All (every lane interleaved), else show only
+  // that feature's events. The chip row lives in the dock's event log (EventTicker).
+  const [logFeatureFilter, setLogFeatureFilter] = useState<string | null>(null);
+  // Reset the filter if the fan-out's lane set changes, so a filter on a feature that left can't leave
+  // the log stuck empty.
+  useEffect(() => {
+    setLogFeatureFilter(null);
+  }, [parallelKey]);
+  useEffect(() => {
+    const features = parallelKey ? parallelKey.split(",") : [];
+    if (features.length === 0) {
+      setLaneEvents((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+    let alive = true;
+    const pull = () =>
+      Promise.all(
+        features.map((f) =>
+          fetch(`/api/events?lane=${encodeURIComponent(f)}`)
+            .then((r) => r.json())
+            .then((d: { events?: AgentLogEvent[] }) => ({ featureId: f, events: d?.events ?? [] })),
+        ),
+      )
+        .then((res) => {
+          if (alive) setLaneEvents(res);
+        })
+        .catch(() => {
+          /* best-effort */
+        });
+    const stop = pollSerially(pull, 2000);
+    return () => {
+      alive = false;
+      stop();
+    };
+  }, [parallelKey]);
+
   const [costMode, setCostMode] = useState<CostMode>("tokens");
   // The ONE open drill-down, if any. Null = closed. A tagged union over the three things a click
   // can open — a recorded turn (transcript + files), a live artifact (one file at HEAD), or a
@@ -107,6 +266,9 @@ export default function Home() {
   // are mutually exclusive now: opening any closes the others, which is the "one surface" the merge
   // was missing (before, a step panel and a turn panel could be open at once, in two places).
   const [drilldown, setDrilldown] = useState<DrilldownTarget | null>(null);
+  // When the open drill-down targets a parallel LANE's corpus (opened from the consolidated event log's
+  // `#N`), this names that feature so the panel reads `?lane=`; null for a main-corpus drill-down.
+  const [drilldownLane, setDrilldownLane] = useState<string | null>(null);
   // The test-list rail (right side) + the test selected within it, lifted here so the bottom dock can
   // render that test's table capture. The dock's height is resizable (drag its top edge).
   const [openStory, setOpenStory] = useState<{ feature: string; story: string } | null>(null);
@@ -148,10 +310,13 @@ export default function Home() {
   const scrubTo = (next: number | null) => {
     setAt(next);
     setDrilldown((cur) => (cur && cur.kind === "step" ? cur : null));
+    setDrilldownLane(null); // a scrubbed-closed turn drops its lane scope too
   };
   // Gate on the CAPABILITY, not on `mode === "replay"`, so a future source with a turns corpus
-  // gets the panel for free and a replay source that somehow lacks one doesn't offer dead rows.
-  const canDrillDown = state?.source?.capabilities.includes("transcripts") ?? false;
+  // gets the panel for free and a replay source that somehow lacks one doesn't offer dead rows. In a
+  // fan-out the MAIN corpus is empty (no transcripts), but the LANE mirrors each have a turns corpus,
+  // so the consolidated event log IS drillable – `parallelKey` lifts the gate for the merged stream.
+  const canDrillDown = (state?.source?.capabilities.includes("transcripts") ?? false) || !!parallelKey;
   // Gate on the capability, not the mode: both live and replay declare planningBacklog, and a
   // future source that has planning artifacts gets the panel for free.
   const canShowBacklog = state?.source?.capabilities.includes("planningBacklog") ?? false;
@@ -200,6 +365,60 @@ export default function Home() {
     const turn = timeline.turns.find((t) => n >= t.startLine && n < t.startLine + t.lineCount);
     return turn?.tsStart ?? timeline.turns[0]?.tsStart ?? null;
   };
+  // The MAIN transport's wall-clock at the playhead (null while following the live edge). ONE
+  // definition, shared by the SprintTracks board, the Status rollup's lane fold, and the dock clock.
+  const playheadTs = timeline && lineAt < timeline.total ? lineTimestamp(lineAt) : null;
+
+  // ONE source for the parallel lane fold – the SprintTracks board AND the left-pane Status rollup read
+  // it, so the two never disagree about where each lane is. `live` polls the edge (roster + latest
+  // positions); `scrubbed` re-folds at the main playhead instant. Resolve to scrubbed when the board is
+  // scrubbed back, else live. Gated on a parallel run (a lane manifest), so a plain project never polls.
+  // ONE board for every run: always fold the parallel view (serial/planning = an empty/one-lane view).
+  const [parallelLive, setParallelLive] = useState<ParallelView | null>(null);
+  const [parallelScrubbed, setParallelScrubbed] = useState<ParallelView | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const pull = () =>
+      fetch("/api/parallel")
+        .then((r) => r.json())
+        .then((v: ParallelView | null) => {
+          if (alive) setParallelLive(v);
+        })
+        .catch(() => {});
+    const stop = pollSerially(pull, 1500);
+    return () => {
+      alive = false;
+      stop();
+    };
+  }, []);
+  useEffect(() => {
+    if (!playheadTs) {
+      setParallelScrubbed(null);
+      return;
+    }
+    let alive = true;
+    fetch(`/api/parallel?at=${encodeURIComponent(playheadTs)}`)
+      .then((r) => r.json())
+      .then((v: ParallelView | null) => {
+        if (alive) setParallelScrubbed(v);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [playheadTs]);
+  const parallelView = (playheadTs ? parallelScrubbed ?? parallelLive : parallelLive) ?? {
+    phase: "planning",
+    cap: 1,
+    startedAt: "",
+    union: { startTs: null, endTs: null },
+    lanes: [],
+  };
+  // When the open story's feature is a parallel LANE, its authored tests + table captures live in the
+  // lane's mirrored corpus, not the main project – so the story-tests / story-tables reads must target
+  // that lane. Null for a main-corpus story (the reads stay on the project `.consort/`).
+  const openStoryLane =
+    openStory && parallelView?.lanes.some((l) => l.featureId === openStory.feature) ? openStory.feature : null;
   // The test the dock table shows: the pinned one (a clicked bubble) OR — when nothing is pinned —
   // the test ACTIVE at the playhead, so scrubbing auto-follows the table through each test without a
   // re-click. "Active" = the latest revealed `test` line, SCOPED to the open story's feature+story
@@ -323,6 +542,19 @@ export default function Home() {
   const turnOrds = (() => {
     const seen = new Set<number>();
     const out: number[] = [];
+    // When the open drill-down is a LANE turn (opened from the consolidated log), ◀/▶ must walk THAT
+    // lane's recorded turns (its real turn-starts, in order) – the main corpus is empty in a fan-out,
+    // so its `recentTurns` is empty and the arrows would no-op. Otherwise walk the main stream.
+    if (drilldownLane) {
+      const tl = laneTimelines.find((l) => l.featureId === drilldownLane)?.tl;
+      for (const t of tl?.turns ?? []) {
+        if (t.label != null && !seen.has(t.ordinal)) {
+          seen.add(t.ordinal);
+          out.push(t.ordinal);
+        }
+      }
+      return out;
+    }
     for (const ord of state?.source?.correlation?.recentTurns ?? []) {
       if (typeof ord === "number" && !seen.has(ord)) {
         seen.add(ord);
@@ -383,6 +615,7 @@ export default function Home() {
           // ...and close any open drill-down: a turn ordinal / artifact path / recorded step
           // deliverable is all as source-specific as an event index.
           setDrilldown(null);
+          setDrilldownLane(null);
           // ...and drop any feature pin: a feature id is as run-specific as an event index, so
           // carrying F1 from a live run onto a replay corpus would pin nothing (or the wrong
           // thing). The fold would drop a stale id anyway; clearing it keeps the control honest.
@@ -411,7 +644,7 @@ export default function Home() {
                       board to a feature (or follow the run) from here — moved off the header. */}
                   <div style={{ borderTop: `1px solid var(--border-default)`, paddingTop: 16 }}>
                     <FeatureStatusSection
-                      state={cardState(state, "featureStatusSection", viewCtxOf(state))}
+                      state={mergeLaneStatus(cardState(state, "featureStatusSection", viewCtxOf(state)), parallelView)}
                       pinned={pinned}
                       onPin={setPinned}
                       openStory={openStory}
@@ -432,11 +665,16 @@ export default function Home() {
           {/* Two-card row in a fixed 2-column space: the orchestrator (left) and the run vitals —
               active tests + completed stories + turns (right). Grid stretch keeps both cards level. */}
           <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1.5fr) minmax(0, 1fr)", gap: 12, marginBottom: 12 }}>
-            <OrchestratorLane state={cardState(state, "orchestrator", viewCtxOf(state))} />
+            <OrchestratorLane
+              state={cardState(state, "orchestrator", viewCtxOf(state))}
+              lanes={parallelView ? parallelView.lanes.map((l) => ({ featureId: l.featureId, status: l.status, state: l.state, error: l.error })) : undefined}
+            />
             {(() => {
               // The run-vitals card consumes ONE `vitals` projection (BuildLane + the inline metrics +
-              // the mount's lane test), so the whole card gets its data through the map.
-              const v = cardState(state, "vitals", viewCtxOf(state));
+              // the mount's lane test), so the whole card gets its data through the map. For a sprint
+              // the run's tests/stories/turns/tokens live in the lanes (the main state is empty, which
+              // read as "feature-status not responding"), so merge the lanes' vitals in first.
+              const v = cardState(mergeLaneVitals(state, parallelView), "vitals", viewCtxOf(state));
               return (
             <div style={{ background: "var(--surface-card)", borderRadius: radius.card, padding: "16px 20px", border: `1px solid var(--border-default)`, display: "flex", flexDirection: "column", gap: 16, justifyContent: "center", containerType: "inline-size", minWidth: 0 }}>
               {/* Active tests (red vs green) — the run's live test health. */}
@@ -461,30 +699,25 @@ export default function Home() {
 
           {/* Per-agent contribution bar — tokens (default) or $ cost, matching the usage toggle. */}
           <div style={{ background: "var(--surface-card)", border: `1px solid var(--border-default)`, borderRadius: radius.card, padding: "12px 16px", marginBottom: 12 }}>
-            <CostBar state={cardState(state, "costBar", viewCtxOf(state))} mode={costMode} />
+            <CostBar state={cardState(mergeLaneVitals(state, parallelView), "costBar", viewCtxOf(state))} mode={costMode} />
           </div>
 
-          <SectionHeader>Current sprint</SectionHeader>
-          {/* The lifecycle graph now carries the sprint's feature + current state in its own header
-              band (see WorkflowGraph), mirroring the lane panels below. */}
-          <WorkflowGraph
-            state={cardState(state, "workflowGraph", viewCtxOf(state))}
-            // Clicking a node opens its step deliverables in the ONE drill-down panel (below the
-            // event stream, scrolled into view). Same-node click closes it. Scoped to the board's
-            // current feature so the outputs match the rest of the board's context.
-            onSelectNode={
-              canShowStepOutputs
-                ? (id) =>
-                    setDrilldown((cur) => (cur && cur.kind === "step" && cur.node === id ? null : { kind: "step", node: id }))
-                : undefined
-            }
-            // The node's selection ring reflects the open step target (and nothing when a turn or
-            // artifact is open instead).
-            selectedNode={drilldown?.kind === "step" ? drilldown.node : null}
+          {/* THE feature-development board: one track per feature (1..N), driven by the MAIN
+              transport's playhead – no separate scrubber. The tracks ARE the view; a focused track
+              expands into that feature's full lifecycle + inter-agent detail. When the run emits a lane
+              manifest (`state.parallel` – a sprint / fan-out, and eventually EVERY drive once serial
+              routes through cap-1 lanes), the tracks replace the single-feature graphs entirely. A lone
+              pre-migration drive with no manifest still shows the single-feature board below. */}
+          {/* ONE board, always – the by-feature SprintTracks. Serial/planning is the same board with
+              an empty/one-lane view (planning shown as pills; feature rows fill in). No serial variant. */}
+          <SprintTracks
+            view={parallelView}
+            playheadTs={playheadTs}
+            pinned={pinned}
+            onFocus={setPinned}
+            mainState={state}
+            onOpenRole={onOpenRole}
           />
-
-          <SectionHeader>Lanes</SectionHeader>
-          <LaneGraph state={cardState(state, "laneGraph", viewCtxOf(state))} onOpenRole={onOpenRole} />
 
           {/* Planning / backlog moved to the LEFT-side pull-out pane (see the flex row above). */}
           {/* The "Current State" role-card grid was removed: the lanes + lifecycle graph already show
@@ -512,6 +745,7 @@ export default function Home() {
                     <StoryTestsLightbox
                       feature={openStory.feature}
                       story={openStory.story}
+                      lane={openStoryLane}
                       liveFeature={liveFeature}
                       viewedIsLive={viewedIsLive}
                       featureShipped={featureShipped}
@@ -617,6 +851,8 @@ export default function Home() {
                 target={sheetTarget}
                 mode={state.source?.mode ?? null}
                 feature={state.feature ?? null}
+                // The consolidated event log opens a LANE's turn here (swipe-up sheet), lane-scoped.
+                lane={drilldownLane ?? undefined}
                 reveal={revealFor(sheetTarget)}
                 onClose={() => setDrilldown(null)}
                 onStepTurn={stepTurn}
@@ -667,11 +903,78 @@ export default function Home() {
           {/* PROTOTYPE: live-activity bottom dock (event timeline + active-event steps side-by-side),
               pinned just above the transport so the board + left pane + test-list all stay visible. */}
           <ActivityDock
-            state={cardState(state, "activityDock", viewCtxOf(state))}
+            // In a fan-out, the agent-log stream is the CONSOLIDATED merge of the lanes' events,
+            // feature-tagged and filtered to the playhead (mergeLaneEvents); its turn-alignment +
+            // correspondence are neutralized (they are single-corpus notions). Non-parallel is the
+            // single-corpus dock state, unchanged.
+            state={(() => {
+              const dockBase = cardState(state, "activityDock", viewCtxOf(state));
+              if (!parallelKey || laneEvents.length === 0) return dockBase;
+              const merged = mergeLaneEvents(laneEvents, laneTimelines, playheadTs ? Date.parse(playheadTs) : null, logFeatureFilter);
+              // The main source has no turns corpus in a fan-out, so BUILD the merged source meta: carry
+              // the `transcripts` capability (the lanes have it) + a correlation whose `recentTurns` is
+              // the aligned ordinals (the clickable `#N`). Correspondence is single-corpus → dropped.
+              const base = dockBase.source;
+              const corr = {
+                healthy: true,
+                severity: "ok" as const,
+                message: null,
+                paired: 0,
+                structural: 0,
+                unpairedEvents: 0,
+                kitVersionMatch: null,
+                ...(base?.correlation ?? {}),
+                recentTurns: merged.recentTurns,
+              };
+              return {
+                ...dockBase,
+                recentEvents: merged.events,
+                eventCount: merged.events.length,
+                source: {
+                  mode: base?.mode ?? "replay",
+                  describe: base?.describe ?? "",
+                  capabilities: [...new Set([...(base?.capabilities ?? []), "transcripts" as const])],
+                  availableModes: base?.availableModes ?? [],
+                  note: base?.note ?? null,
+                  correlation: corr,
+                  correspondence: null,
+                  fidelity: base?.fidelity ?? null,
+                },
+              };
+            })()}
             timeline={timeline}
             lineAt={lineAt}
-            onOpenTurn={canDrillDown ? (ord) => setDrilldown((cur) => (cur && cur.kind === "turn" && cur.ord === ord ? null : { kind: "turn", ord })) : undefined}
-            onOpenArtifact={canOpenArtifact ? (path) => setDrilldown((cur) => (cur && cur.kind === "artifact" && cur.path === path ? null : { kind: "artifact", path })) : undefined}
+            onOpenTurn={
+              canDrillDown
+                ? (ord, featureId) => {
+                    // A consolidated-log row carries its feature → open that LANE's turn (`?lane=`); a
+                    // main-corpus row has none → the main corpus. The toggle must compare ordinal AND
+                    // lane: F2 #6 and F3 #6 share an ordinal but are DIFFERENT turns, so clicking the
+                    // other lane's same-numbered turn must SWITCH to it, not toggle the first closed.
+                    const laneId = featureId ?? null;
+                    const same = drilldown?.kind === "turn" && drilldown.ord === ord && drilldownLane === laneId;
+                    if (same) {
+                      setDrilldown(null);
+                      setDrilldownLane(null);
+                    } else {
+                      setDrilldownLane(laneId);
+                      setDrilldown({ kind: "turn", ord });
+                    }
+                  }
+                : undefined
+            }
+            onOpenArtifact={
+              canOpenArtifact
+                ? (path) => {
+                    setDrilldownLane(null);
+                    setDrilldown((cur) => (cur && cur.kind === "artifact" && cur.path === path ? null : { kind: "artifact", path }));
+                  }
+                : undefined
+            }
+            // Feature-filter toggle for the consolidated event log (only in a fan-out).
+            logFeatures={parallelKey ? parallelKey.split(",") : undefined}
+            logFeatureFilter={logFeatureFilter}
+            onLogFeatureFilter={setLogFeatureFilter}
             bottomOffset={58}
             height={dockHeight}
             onHeightChange={setDockHeight}
@@ -680,6 +983,7 @@ export default function Home() {
                 ? {
                     feature: openStory.feature,
                     story: openStory.story,
+                    lane: openStoryLane,
                     testId: effectiveTestId,
                     atLive: state.atLive,
                     // The playhead's OWN interpolated timestamp (same signal the clock reads), not the

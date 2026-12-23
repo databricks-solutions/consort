@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveSource } from "@/lib/sources";
+import { ReplaySource } from "@/lib/sources/replay";
+import { readLaneManifest } from "@/lib/consort";
 import type { SourceMode } from "@/lib/source";
 
 // Always re-read the source on each request; never cache. (The read itself is mtime-cached
@@ -24,8 +26,22 @@ export async function GET(req: NextRequest) {
     const requested: SourceMode | undefined =
       modeParam === "live" || modeParam === "replay" ? modeParam : undefined;
 
-    const { source, available } = resolveSource(requested);
-    if (!available) {
+    // `?lane=<featureId>` reads a parallel lane's events from its mirrored corpus (path from the
+    // trusted manifest, never the query), so the consolidated sprint log can merge the lanes.
+    const laneId = req.nextUrl.searchParams.get("lane");
+    const resolved = resolveSource(requested);
+    let source = resolved.source;
+    // `resolved.available` is the available-modes list (truthy), matching the original gate; a lane's
+    // ReplaySource reports its own availability (a lane with no corpus yet returns the empty shape).
+    let unavailable = !resolved.available;
+    if (laneId) {
+      const lane = readLaneManifest()?.lanes.find((l) => l.featureId === laneId);
+      if (lane) {
+        source = new ReplaySource(lane.recordDir, /* volatile */ true);
+        unavailable = !source.available();
+      }
+    }
+    if (unavailable) {
       return NextResponse.json({ available: false, mode: source.mode, totalEventCount: 0, events: [] });
     }
     const events = source.events();

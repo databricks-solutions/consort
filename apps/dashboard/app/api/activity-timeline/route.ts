@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { readFileSync } from "node:fs";
 import { resolveSource } from "@/lib/sources";
+import { ReplaySource } from "@/lib/sources/replay";
 import { renderToolMarker } from "@/lib/activity";
 import { correlate, type TurnIndexEntry } from "@/lib/correlate";
 import { roleForEvent } from "@/lib/topology";
-import { consortDir } from "@/lib/consort";
+import { consortDir, readLaneManifest } from "@/lib/consort";
 import { resolveContained } from "@/lib/safepath";
 import type { SourceMode } from "@/lib/source";
 
@@ -113,7 +114,15 @@ export async function GET(req: NextRequest) {
   try {
     const modeParam = req.nextUrl.searchParams.get("mode");
     const requested: SourceMode | undefined = modeParam === "live" || modeParam === "replay" ? modeParam : undefined;
-    const { source } = resolveSource(requested);
+    // `?lane=<featureId>` builds THIS parallel lane's timeline from its mirrored corpus, so the
+    // consolidated sprint log can merge the lanes. The path comes from the trusted manifest, never the
+    // query (no traversal); an unknown lane id falls through to the main source.
+    const laneId = req.nextUrl.searchParams.get("lane");
+    let source = resolveSource(requested).source;
+    if (laneId) {
+      const lane = readLaneManifest()?.lanes.find((l) => l.featureId === laneId);
+      if (lane) source = new ReplaySource(lane.recordDir, /* volatile */ true);
+    }
 
     if (!source.capabilities.has("transcripts") || !source.turn || !source.transcript) {
       return NextResponse.json({ available: false, reason: "no turns corpus (transcripts capability absent)", mode: source.mode });
@@ -289,8 +298,10 @@ export async function GET(req: NextRequest) {
     // The sidecar streams the current turn's tool actions + reasoning as they happen — appending it as
     // the newest turn makes the step panel track the agent working RIGHT NOW, not the last done turn.
     // Only when the current segment is still OPEN (no TURN CLOSE), so a just-recorded turn isn't dup'd.
+    // Skipped for a lane build (`?lane=`): the sidecar lives in the MAIN project, so appending it would
+    // bleed the main run's in-progress turn into a lane's timeline.
     try {
-      const abs = resolveContained(consortDir(), "agent-live.log");
+      const abs = laneId ? null : resolveContained(consortDir(), "agent-live.log");
       if (abs) {
         const text = readFileSync(abs, "utf8");
         const startIdx = text.lastIndexOf("\n=== ");

@@ -64,6 +64,21 @@ function alive(pid: number): boolean {
   }
 }
 
+/** The pid the running drive recorded for ITSELF in `.consort/drive.pid` (writeDrivePid), or null
+ *  when the file is absent/unreadable. This is the authoritative drive-liveness signal: a clean
+ *  `consort-drive --stop` removes it, so an absent file means no drive is running; a crash leaves a
+ *  DEAD pid (probes not-alive). Keyed on here so a DORMANT snapshot is upgradeable regardless of what
+ *  next.json queues next – finding F-F (a build-complete feature at complete->promote is neither
+ *  awaiting_human nor done, yet nothing is executing). */
+export function readDrivePidFile(consortDir: string): number | null {
+  try {
+    const n = Number.parseInt(fs.readFileSync(path.join(consortDir, "drive.pid"), "utf8").trim(), 10);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Is the run at a clean stop per next.json? awaiting_human OR done == a human-owned stop;
  *  a MISSING next.json == no run in flight (also safe). Only an autonomous mid-flight
  *  snapshot (awaiting_human false, not done) reads as NOT-at-a-stop. */
@@ -104,8 +119,22 @@ async function main(): Promise<number> {
   }
   const ref = target.startsWith("v") ? target : `v${target}`;
 
-  // 1. Quiesce-gate – NEVER swap the kit under a running drive.
-  const pidAlive = args.pid !== undefined ? alive(args.pid) : null;
+  // 1. Quiesce-gate – NEVER swap the kit under a running drive. Resolve liveness from an explicit
+  //    --pid, else the drive's OWN pid-file (.consort/drive.pid) – the real signal. pid-gone (absent
+  //    file, or a dead pid) ⇒ nothing is executing ⇒ a DORMANT snapshot is upgradeable regardless of
+  //    next.json's queued action (the build-complete / promote-pending case next.json can't classify;
+  //    finding F-F). Only truly-unknown liveness (no --pid AND no pid-file) falls back to next.json.
+  let pidAlive: boolean | null;
+  if (args.pid !== undefined) {
+    pidAlive = alive(args.pid);
+  } else {
+    const own = readDrivePidFile(consortDir);
+    // No drive.pid recorded ⇒ no drive ran here / it was cleanly stopped ⇒ nothing executing ⇒
+    // DORMANT (false, NOT unknown). A present pid-file is probed: a dead pid (a crash) is also
+    // dormant. This is the F-F fix: dormancy is read from the drive pid-file, so a build-complete /
+    // promote-pending snapshot (not awaiting_human, not done) upgrades without --pid.
+    pidAlive = own === null ? false : alive(own);
+  }
   const q = quiesceGate({ pidAlive, atStop: readAtStop(consortDir) });
   if (!q.safe) {
     process.stderr.write(`consort-upgrade: NOT SAFE to upgrade – ${q.reason}\n`);

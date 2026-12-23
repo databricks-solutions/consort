@@ -122,7 +122,18 @@ export function expectationFor(action: WorkflowAction): Handoff | null {
     };
   }
   if (responder === "spec-author" && "mode" in action && action.mode === "propose") {
-    return { ...base, expected: "feature proposals", satisfiedBy: (s) => s.planning?.proposed === true };
+    return {
+      ...base,
+      expected: "feature proposals",
+      satisfiedBy: (s) => s.planning?.proposed === true,
+      // On a LATER sprint the proposals file can be present and well-formed yet still unsatisfied: a
+      // sprint counts as proposed only when it names at least one candidate NO other sprint owns.
+      remediation:
+        "Write planning/feature-proposals.md with one `## F<n>-<slug>` section per candidate for THIS sprint. " +
+        "Every candidate must be a NEW feature id: a feature another sprint already owns (the ALREADY DELIVERED list " +
+        "in your task) is never a candidate, even if it looks unfinished. Propose the NEXT increment from " +
+        "product-overview.md's roadmap that builds on the delivered features.",
+    };
   }
   if (responder === "ux-designer") {
     return { ...base, expected: "a design guide", satisfiedBy: (s) => s.designGuideReady === true };

@@ -343,12 +343,18 @@ describe("deploy-verify self-heal: test-smell kind (the F2/S3 migration-creator-
     "",
   ].join("\n");
 
-  // T17's migration finder: BARE-name (over-broad) vs the Driver's constant-safe two-token fix.
+  // T17's migration finder: BARE-name (over-broad) vs the Driver's ANCHORED, constant-safe fix (the
+  // create op tied to the table name, covering the `TABLE = "stock_adjustments"; op.create_table(TABLE)`
+  // idiom). Two independent substring tokens are NOT the fix: another table's FK to this one matches both.
   const BARE_FINDER = '    owners = [s for s in script.walk_revisions() if "stock_adjustments" in Path(s.path).read_text()]';
-  const TWO_TOKEN_FINDER =
-    '    owners = [s for s in script.walk_revisions() if "create_table" in (src := Path(s.path).read_text()) and "stock_adjustments" in src]';
+  const ANCHORED_FINDER = [
+    "    def _creates(src, table):",
+    "    " + "    return bool(re.search(rf\"create_table\\(\\s*['\\\"]{table}['\\\"]\", src)) or any(re.search(rf\"create_table\\(\\s*{n}\\b\", src) for n in re.findall(rf\"^(\\w+)\\s*=\\s*['\\\"]{table}['\\\"]\", src, re.M))",
+    '    owners = [s for s in script.walk_revisions() if _creates(Path(s.path).read_text(), "stock_adjustments")]',
+  ].join("\n");
   const t17 = (finder: string): string =>
     [
+      "import re",
       "import pytest",
       "from pathlib import Path",
       "from alembic.script import ScriptDirectory",
@@ -412,7 +418,7 @@ describe("deploy-verify self-heal: test-smell kind (the F2/S3 migration-creator-
     rmSync(proj, { recursive: true, force: true });
   });
 
-  it("the classifier flags the bare-name finder's node-id (migration-creator-uniqueness), not the two-token fix", () => {
+  it("the classifier flags the bare-name finder's node-id (migration-creator-uniqueness), not the anchored fix", () => {
     seedScaffold(proj, BARE_FINDER);
     const hits = classifyDeployVerifyTestSmell([NODE], proj, DEFAULT_MIGRATION_DIRS);
     expect(hits.map((h) => h.smell)).toEqual(["migration-creator-uniqueness"]);
@@ -420,7 +426,7 @@ describe("deploy-verify self-heal: test-smell kind (the F2/S3 migration-creator-
 
     const fixed = mkdtempSync(join(tmpdir(), "dv-testsmell-fixed-"));
     try {
-      seedScaffold(fixed, TWO_TOKEN_FINDER);
+      seedScaffold(fixed, ANCHORED_FINDER);
       expect(classifyDeployVerifyTestSmell([NODE], fixed, DEFAULT_MIGRATION_DIRS)).toEqual([]);
     } finally {
       rmSync(fixed, { recursive: true, force: true });
@@ -435,17 +441,17 @@ describe("deploy-verify self-heal: test-smell kind (the F2/S3 migration-creator-
     expect(marker?.kind).toBe("test-smell");
     expect(marker?.failing_node_ids).toContain(NODE);
     expect(marker?.smell_fixes?.[0]?.smell).toBe("migration-creator-uniqueness");
-    expect(marker?.smell_fixes?.[0]?.fix).toMatch(/create_table.*AND|both .*create_table/i);
+    expect(marker?.smell_fixes?.[0]?.fix).toMatch(/create_table\\\(/); // the anchored predicate
     // The one-shot route is live: assess-eligible, and NO terminal escalation was written.
     expect(deployVerifyNeedsAssess(consortDir, F2, S3)).toBe(true);
     expect(existsSync(join(consortDir, "escalations"))).toBe(false);
   });
 
-  it("drives the REAL deployToTarget: the two-token fix still failing -> NO test-smell marker, terminal escalation (the smell is what gates it)", async () => {
+  it("drives the REAL deployToTarget: the anchored fix still failing -> NO test-smell marker, terminal escalation (the smell is what gates it)", async () => {
     // With the finder already correct, a still-failing verify is a GENUINE failure: the self-heal
     // must NOT fire (nothing to narrow), so it escalates — proving the smell classification, not the
     // mere fact of failure, is what routes the Driver repair.
-    seedScaffold(proj, TWO_TOKEN_FINDER);
+    seedScaffold(proj, ANCHORED_FINDER);
     await drive(proj);
     const consortDir = join(proj, ".consort");
     expect(readDeployVerifyAssessMarker(consortDir, F2, S3)).toBeUndefined();

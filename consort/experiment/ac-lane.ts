@@ -24,9 +24,10 @@
 //
 // Everything is injectable so the tests stay hermetic (no real git / Lakebase).
 
+import { stopLaneServers } from "./lane-servers.js";
+import { laneRootDir } from "./lane-root.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, existsSync, cpSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createBranch, deleteBranch } from "@databricks-solutions/lakebase-scm-utils/lakebase";
 import { ARTIFACT_ROOT } from "../config/consort-paths.js";
@@ -124,7 +125,7 @@ export async function withAcLane<T>(
       await deleteBranch({ instance: a.instance, branch: a.branch });
     });
 
-  const worktreePath = mkdtempSync(join(tmpdir(), `ac-lane-${cleanLaneId(args.laneId)}-`));
+  const worktreePath = mkdtempSync(join(laneRootDir(args.projectDir), `ac-lane-${cleanLaneId(args.laneId)}-`));
   let worktreeAdded = false;
   let laneBranchCreated = false;
   try {
@@ -169,6 +170,8 @@ export async function withAcLane<T>(
         /* best-effort; the Lakebase TTL reaps a leaked lane branch */
       }
     }
+    // Stop anything the lane served from its worktree before removing it (lane-servers).
+    stopLaneServers(worktreePath);
     if (worktreeAdded) removeWorktree({ projectDir: args.projectDir, path: worktreePath, branch: gitBranch });
     if (existsSync(worktreePath)) {
       try {

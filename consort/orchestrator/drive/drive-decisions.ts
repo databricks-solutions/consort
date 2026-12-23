@@ -45,3 +45,13 @@ export function stepResultOf(r: RunDriverResult): DriveStepResult {
     escalation: r.escalation,
   };
 }
+
+/** Step 0 for an already-claimed feature: does the drive check out its paired branch and prep that
+ *  branch's DB (orphan-stamp heal + pre-build migrate)? Not once the promotion is MERGED: the merge
+ *  released the paired branch (its Lakebase side is deleted), so re-checking it out trips the
+ *  post-checkout hook's "no matching Lakebase pair" refusal and the DB prep targets a deleted branch.
+ *  Only the post-merge wrap-up is left, which needs the branch NAME, not the branch. */
+export function claimedBranchPrep(scmState: string | undefined): { checkout: boolean; dbPrep: boolean } {
+  const merged = scmState === "merged";
+  return { checkout: !merged, dbPrep: !merged };
+}

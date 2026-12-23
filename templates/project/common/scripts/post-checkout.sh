@@ -465,6 +465,6 @@ if command -v psql >/dev/null 2>&1; then
     fi
   fi
 else
-  echo "Lakebase: branch '$LAKEBASE_BRANCH' ready. Updated .env with DATABASE_URL."
+  echo "Lakebase: branch '$LAKEBASE_BRANCH' ready. Updated .env with the branch connection (host + branch id; the app mints its token at runtime)."
 fi
 maybe_npm_install

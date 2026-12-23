@@ -52,6 +52,7 @@ export const FIELD_KIND = {
   snapshotAsOf: "view",
   source: "view",
   topology: "durable", // pure timeline, slice-scoped
+  parallel: "live", // read fresh from .consort/parallel/lanes.json each poll (not folded from events)
 } satisfies Record<keyof DashboardState, FieldKind>;
 
 export type CardBinding = "live" | "viewed";
@@ -91,10 +92,11 @@ export const CARD_INPUTS = {
   // (progress/agents/totalCost/totalTokens) + the mount's `lane` active/complete test.
   vitals: { binding: "live", reads: ["progress", "lane", "agents", "totalCost", "totalTokens", "pinnedFeature", "source"] },
   costBar: { binding: "live", reads: ["agents", "totalCost", "totalTokens"] },
-  // These two expand foldViewOf(state), which also reads atLive (+ phase, via `complete`): the graphs'
-  // locus/glow derive from it, so those fields are part of each card's real input set.
+  // These two expand foldViewOf(state), which also reads atLive (+ phase, via `complete`, + pinnedFeature,
+  // which drops the run's live step on a divergent pin): the graphs' locus/glow derive from it, so those
+  // fields are part of each card's real input set.
   workflowGraph: { binding: "live", reads: ["feature", "features", "focus", "gates", "phase", "pinnedFeature", "stories", "topology", "atLive"] },
-  laneGraph: { binding: "live", reads: ["agents", "focus", "gates", "lane", "laneStepMeta", "topology", "atLive", "phase"] },
+  laneGraph: { binding: "live", reads: ["agents", "focus", "gates", "lane", "laneStepMeta", "topology", "atLive", "phase", "pinnedFeature"] },
   transport: { binding: "live", reads: ["focus", "totalEventCount", "atLive", "driveAlive", "source", "topology"] },
   activityDock: { binding: "live", reads: ["eventCount", "recentEvents", "source"] },
   eventTicker: { binding: "live", reads: ["eventCount", "recentEvents", "source"] },

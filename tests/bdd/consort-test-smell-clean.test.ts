@@ -532,16 +532,26 @@ describe("checkTestSmells: the migration/aggregate detectors", () => {
     const bad = checkTestSmells({ projectDir: dir });
     expect(bad.clean).toBe(false);
     expect(bad.violations.some(v => v.smell === "migration-creator-uniqueness")).toBe(true);
-    expect(bad.violations.find(v => v.smell === "migration-creator-uniqueness")!.detail).toMatch(/op\.create_table/);
+    const badDetail = bad.violations.find(v => v.smell === "migration-creator-uniqueness")!.detail;
+    // The detail names the TARGET table and hands the anchored, constant-safe predicate.
+    expect(badDetail).toMatch(/'stock_adjustments'/);
+    expect(badDetail).toMatch(/create_table\\\(/);
 
-    // The fix: key on the CREATE OP via the CONSTANT-SAFE two-token form (require BOTH "create_table"
-    // AND the table name). A literal `op.create_table("stock_adjustments")` predicate would match ZERO
-    // files under the alembic constant idiom (`TABLE = "stock_adjustments"; op.create_table(TABLE)`),
-    // so the exemption keys on the bare `create_table` token, not a `(`-anchored call.
+    // Two independent substring tokens are NOT unique: a later migration creating a DIFFERENT table
+    // with an FK to this one contains BOTH "create_table" and the name. The Action Tracker F1/S3 T9
+    // replay (`"create_table" in src and "meetings" in src` vs S3's action_items FK to meetings.id).
     const dir2 = mkProject();
-    write(dir2, "tests/test_adjustments_migration.py",
-      `import pytest\nfrom alembic.script import ScriptDirectory\nfrom pathlib import Path\n\n@pytest.mark.migration\ndef test_round_trip():\n    script = ScriptDirectory.from_config(cfg)\n    owners = [s for s in script.walk_revisions() if "create_table" in (src := Path(s.path).read_text()) and "stock_adjustments" in src]\n    assert len(owners) == 1\n    command.downgrade(cfg, owners[0].down_revision)\n`);
-    expect(checkTestSmells({ projectDir: dir2 }).violations.some(v => v.smell === "migration-creator-uniqueness")).toBe(false);
+    write(dir2, "tests/test_s1_meetings_fitness.py",
+      `import pytest\nfrom alembic.script import ScriptDirectory\nfrom pathlib import Path\n\ndef _creators():\n    script = ScriptDirectory.from_config(_cfg())\n    out = []\n    for s in script.walk_revisions():\n        src = Path(s.path).read_text()\n        if "create_table" in src and "meetings" in src:\n            out.append((s, src))\n    return out\n\n@pytest.mark.migration\ndef test_round_trip():\n    creators = _creators()\n    assert len(creators) == 1\n`);
+    const twoToken = checkTestSmells({ projectDir: dir2 }).violations.find(v => v.smell === "migration-creator-uniqueness");
+    expect(twoToken).toBeDefined();
+    expect(twoToken!.detail).toMatch(/'meetings'/); // names the table, not the create-op token
+
+    // The fix: anchor the create op to the table name, constant-safe (literal OR `TABLE = "x"` idiom).
+    const dir2b = mkProject();
+    write(dir2b, "tests/test_s1_meetings_fitness.py",
+      `import re\nimport pytest\nfrom alembic.script import ScriptDirectory\nfrom pathlib import Path\n\ndef _creates(src, table):\n    return bool(re.search(rf"create_table\\(\\s*['\\"]{table}['\\"]", src)) or any(re.search(rf"create_table\\(\\s*{n}\\b", src) for n in re.findall(rf"^(\\w+)\\s*=\\s*['\\"]{table}['\\"]", src, re.M))\n\ndef _creators():\n    script = ScriptDirectory.from_config(_cfg())\n    return [s for s in script.walk_revisions() if _creates(Path(s.path).read_text(), "meetings")]\n\n@pytest.mark.migration\ndef test_round_trip():\n    assert len(_creators()) == 1\n`);
+    expect(checkTestSmells({ projectDir: dir2b }).violations.some(v => v.smell === "migration-creator-uniqueness")).toBe(false);
 
     // A legitimate alembic single-head check (len(get_heads()) == 1) is NOT this smell.
     const dir3 = mkProject();
@@ -549,8 +559,54 @@ describe("checkTestSmells: the migration/aggregate detectors", () => {
       `from alembic.script import ScriptDirectory\n\ndef test_single_head():\n    script = ScriptDirectory.from_config(cfg)\n    heads = script.get_heads()\n    assert len(heads) == 1\n`);
     expect(checkTestSmells({ projectDir: dir3 }).violations.some(v => v.smell === "migration-creator-uniqueness")).toBe(false);
 
+    // An INDEX finder anchored as a call pattern (`create_index\(` tied to the index name) is the
+    // correct shape for any create op, not only create_table (exactly one migration creates a given
+    // index). The Action Tracker F1/S2 T38 index finder, written anchored.
+    const dir4 = mkProject();
+    write(dir4, "tests/test_s2_list_meetings_fitness.py",
+      `import re\nfrom pathlib import Path\nfrom alembic.script import ScriptDirectory\n\nIDX = "ix_meetings_meeting_date_id"\n\ndef _creator():\n    script = ScriptDirectory.from_config(_cfg())\n    found = []\n    for s in script.walk_revisions():\n        src = Path(s.path).read_text()\n        if re.search(rf"create_index\\(\\s*['\\"]{IDX}['\\"]", src):\n            found.append((s, src))\n    assert len(found) == 1, "expected exactly one migration creating " + IDX\n    return found[0]\n`);
+    expect(checkTestSmells({ projectDir: dir4 }).violations.some(v => v.smell === "migration-creator-uniqueness")).toBe(false);
+
     // Driver-fixable (narrow to the create op), so NOT an author-layer re-author class.
     expect(AUTHOR_LAYER_TEST_SMELLS.has("migration-creator-uniqueness" as never)).toBe(false);
+  });
+
+  it("additive-ops-forbid-constraint-replace: flags an allowed-op set without drop_constraint, not one that pairs the replace", () => {
+    // The Action Tracker F5 replay: F2's additive-only check forbade drop_constraint, so F5's same-name
+    // CHECK widening (drop + recreate, the only way in Postgres) failed it on a correct migration.
+    const t = (extra: string) =>
+      `import re\nALLOWED_OPS = {"create_table", "add_column", "create_check_constraint", "create_index"}\n\ndef test_additive():\n    for body in bodies():\n${extra}        ops = set(re.findall(r"\\bop\\.(\\w+)", body))\n        assert ops <= ALLOWED_OPS\n`;
+    const dir = mkProject();
+    write(dir, "tests/test_additive_fitness.py", t(""));
+    expect(checkTestSmells({ projectDir: dir }).violations.some((v) => v.smell === "additive-ops-forbid-constraint-replace")).toBe(true);
+
+    // The fix: pair each drop_constraint with its same-name recreate before the subset check.
+    const dir2 = mkProject();
+    write(dir2, "tests/test_additive_fitness.py",
+      t(`        body = strip_paired(body, "drop_constraint", "create_check_constraint")\n`));
+    expect(checkTestSmells({ projectDir: dir2 }).violations.some((v) => v.smell === "additive-ops-forbid-constraint-replace")).toBe(false);
+
+    expect(AUTHOR_LAYER_TEST_SMELLS.has("additive-ops-forbid-constraint-replace" as never)).toBe(false);
+  });
+
+  it("query-count-from-clause: flags a statement-count filtered on FROM <table>, not a word-bounded table match", () => {
+    // The Action Tracker F3/S1 T71 replay: a single-select fitness test counted statements matching
+    // FROM action_items; F3 rooted the (still single) query at meetings with a JOIN, so it counted 0.
+    const hook = (filter: string) =>
+      `import re\nfrom sqlalchemy import event\nfrom app.database import engine\n\ndef test_single_select(client):\n    stmts = []\n    def hook(conn, cur, statement, *args):\n        if re.search(${filter}, statement, re.I):\n            stmts.append(statement)\n    event.listen(engine, "before_cursor_execute", hook)\n    client.get("/api/meetings/1/action-items")\n    event.remove(engine, "before_cursor_execute", hook)\n    assert len(stmts) == 1\n`;
+    const dir = mkProject();
+    write(dir, "tests/test_single_select_fitness.py", hook('r"FROM\\s+action_items"'));
+    const bad = checkTestSmells({ projectDir: dir }).violations.find((v) => v.smell === "query-count-from-clause");
+    expect(bad).toBeDefined();
+    expect(bad!.detail).toMatch(/FROM action_items/);
+
+    // The fix: match the table ANYWHERE (word-bounded) – the same one-statement assertion, root-agnostic.
+    const dir2 = mkProject();
+    write(dir2, "tests/test_single_select_fitness.py", hook('r"\\baction_items\\b"'));
+    expect(checkTestSmells({ projectDir: dir2 }).violations.some((v) => v.smell === "query-count-from-clause")).toBe(false);
+
+    // Driver-fixable, so NOT an author-layer re-author class (the deploy-verify test-smell route repairs it).
+    expect(AUTHOR_LAYER_TEST_SMELLS.has("query-count-from-clause" as never)).toBe(false);
   });
 
   it("pytest-bdd-parse-conversion: flags a parse() step pattern using !r/!s/!a, not a spec-only or quoted pattern", () => {

@@ -28,17 +28,25 @@ export function ActivityDock({
   tableView,
   height,
   onHeightChange,
+  logFeatures,
+  logFeatureFilter,
+  onLogFeatureFilter,
 }: {
   state: DashboardState;
   timeline?: ActivityTimeline | null;
   lineAt?: number;
-  onOpenTurn?: (ord: number) => void;
+  onOpenTurn?: (ord: number, featureId?: string) => void;
   onOpenArtifact?: (path: string) => void;
+  /** The consolidated event log's feature-filter toggle (a fan-out only): the lanes, the current
+   *  filter (null = All), and a setter. Omitted → no toggle (single-corpus log). */
+  logFeatures?: string[];
+  logFeatureFilter?: string | null;
+  onLogFeatureFilter?: (f: string | null) => void;
   /** px above the fixed transport the dock should sit (so it never covers the play band). */
   bottomOffset: number;
   /** When a test is selected in the right rail, its table capture renders as a third dock region
    *  (keyed to the selected test, as-of the playhead). Null → the dock is the 2-region timeline+steps. */
-  tableView?: { feature: string; story: string; testId: string; atLive: boolean; atTs: string; reached: boolean; pinned: boolean } | null;
+  tableView?: { feature: string; story: string; lane?: string | null; testId: string; atLive: boolean; atTs: string; reached: boolean; pinned: boolean } | null;
   /** The dock's current height (px) and a setter — lifted to the page so the board's bottom padding
    *  tracks it. The dock is resizable by dragging its top edge. */
   height: number;
@@ -103,8 +111,21 @@ export function ActivityDock({
 
   // The dock's sections, in order. The table capture is present only when a test is selected.
   const regions: { key: string; node: ReactNode; bg?: string }[] = [
-    { key: "events", node: <EventTicker state={state} onOpenTurn={onOpenTurn} onOpenArtifact={onOpenArtifact} variant="pane" /> },
-    { key: "steps", node: <AgentLogReplay timeline={timeline ?? null} lineAt={lineAt ?? 0} fill />, bg: "var(--surface-panel)" },
+    {
+      key: "events",
+      node: (
+        <EventTicker
+          state={state}
+          onOpenTurn={onOpenTurn}
+          onOpenArtifact={onOpenArtifact}
+          variant="pane"
+          logFeatures={logFeatures}
+          logFeatureFilter={logFeatureFilter}
+          onLogFeatureFilter={onLogFeatureFilter}
+        />
+      ),
+    },
+    { key: "steps", node: <AgentLogReplay timeline={timeline ?? null} lineAt={lineAt ?? 0} fill featureFilter={logFeatureFilter} />, bg: "var(--surface-panel)" },
   ];
   if (tableView) {
     regions.push({
@@ -112,7 +133,7 @@ export function ActivityDock({
       bg: "var(--surface-page)",
       node: (
         <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: "10px 14px" }}>
-          <StoryTables feature={tableView.feature} story={tableView.story} atLive={tableView.atLive} atTs={tableView.atTs} testId={tableView.testId} reached={tableView.reached} pinned={tableView.pinned} />
+          <StoryTables feature={tableView.feature} story={tableView.story} lane={tableView.lane} atLive={tableView.atLive} atTs={tableView.atTs} testId={tableView.testId} reached={tableView.reached} pinned={tableView.pinned} />
         </div>
       ),
     });

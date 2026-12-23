@@ -167,6 +167,20 @@ describe("story-pipeline: ready queue + single build lane", () => {
     expect(p.build_queue).toEqual(["S2"]);
   });
 
+  it("dispatches the NAMED story (the transition's choice), not the approval-ordered queue head", () => {
+    // Action Tracker F7: S1 was re-approved after a reopen, so the FIFO queue was [S3, S2, S1]; the drive
+    // chose S1 (earliest unaccepted) but the queue-head dispatch built S3 first.
+    const p = initPipeline("F1");
+    enqueueReady(p, "S3");
+    enqueueReady(p, "S2");
+    enqueueReady(p, "S1");
+    expect(dispatchNext(p, "S1")).toBe("S1");
+    expect(p.build_active).toBe("S1");
+    expect(p.stories.S1.status).toBe("building");
+    expect(p.build_queue).toEqual(["S3", "S2"]);
+    expect(dispatchNext(p, "S2")).toBeNull(); // still single-lane
+  });
+
   it("does NOT dispatch a second story while the lane is busy (single-lane invariant)", () => {
     const p = initPipeline("F1");
     enqueueReady(p, "S1");

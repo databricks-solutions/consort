@@ -398,6 +398,26 @@ prewarm_toolkit() {
   echo -e "  ${GREEN}✓${NC} Toolkit cached - a first project's setup skips the toolkit download"
 }
 
+# refresh_marketplace: get a FRESH Consort marketplace catalog, recovering from a
+# wedged cache. `marketplace update` refreshes by renaming a fresh clone over the
+# existing marketplace dir; on some filesystems (ephemeral containers, overlayfs)
+# that rename fails ("Failed to move the existing …") and the cached catalog stays
+# frozen at an older version, so install/update keep serving a STALE plugin. Recover
+# by dropping the frozen clone + registration and re-adding - a clean clone has no
+# existing dir to move. Returns 0 when the catalog is usable.
+refresh_marketplace() {
+  # Fresh install: a plain add clones the catalog.
+  claude plugin marketplace add databricks-solutions/consort 2>/dev/null && return 0
+  # Already added: refresh in place (the common, working path).
+  claude plugin marketplace update databricks-solutions 2>/dev/null && return 0
+  # Wedged in-place refresh: drop the frozen clone + registration, then re-add clean.
+  echo -e "  ${BLUE}·${NC} Marketplace refresh stuck - re-cloning the catalog"
+  claude plugin marketplace remove databricks-solutions >/dev/null 2>&1 || true
+  rm -rf "$HOME/.claude/plugins/marketplaces/databricks-solutions" 2>/dev/null || true
+  claude plugin marketplace add databricks-solutions/consort 2>/dev/null && return 0
+  return 1
+}
+
 echo
 if ! have claude; then
   echo -e "${YELLOW}Claude Code CLI (claude) not found on PATH.${NC}"
@@ -412,10 +432,10 @@ elif [ "$CHECK_ONLY" = true ]; then
     echo -e "  ${YELLOW}!${NC} Consort plugin not installed (re-run without --check-only to install it)"
   fi
 elif confirm "Install the Consort plugin for Claude Code (+ pre-download the toolkit)?"; then
-  # Add-or-refresh the marketplace (add fails when it already exists; update then
-  # pulls the latest catalog so the install/update sees the newest version).
-  if ! { claude plugin marketplace add databricks-solutions/consort 2>/dev/null \
-         || claude plugin marketplace update databricks-solutions; }; then
+  # Get a fresh catalog, recovering from a wedged in-place refresh (see
+  # refresh_marketplace). Only a genuinely unreachable catalog (offline) stops here;
+  # a stale cache no longer silently pins an older plugin.
+  if ! refresh_marketplace; then
     echo -e "  ${YELLOW}!${NC} Could not add/refresh the marketplace (offline?). Later: claude plugin marketplace add databricks-solutions/consort"
   elif ls -d "$HOME/.claude/plugins/cache/databricks-solutions/consort"/*/ >/dev/null 2>&1; then
     # Already installed: `plugin install` is a documented no-op, so UPDATE to the
@@ -463,8 +483,13 @@ if [ -n "$COPILOT_CLI" ]; then
     fi
   elif confirm "Install the Consort plugin for GitHub Copilot CLI (from the marketplace)?"; then
     # Add-or-refresh the Consort marketplace so install/update sees the newest version.
-    $COPILOT_CLI plugin marketplace add databricks-solutions/consort >/dev/null 2>&1 \
-      || $COPILOT_CLI plugin marketplace update databricks-solutions >/dev/null 2>&1 || true
+    # If the in-place refresh is wedged (a stale catalog would pin an older plugin, as
+    # can happen in ephemeral containers), drop + re-add so a clean clone lands.
+    if ! { $COPILOT_CLI plugin marketplace add databricks-solutions/consort >/dev/null 2>&1 \
+           || $COPILOT_CLI plugin marketplace update databricks-solutions >/dev/null 2>&1; }; then
+      $COPILOT_CLI plugin marketplace remove databricks-solutions >/dev/null 2>&1 || true
+      $COPILOT_CLI plugin marketplace add databricks-solutions/consort >/dev/null 2>&1 || true
+    fi
     if $COPILOT_CLI plugin list 2>/dev/null | grep -qi consort; then
       # Already installed: `plugin install` does NOT upgrade in place, so a re-run of
       # bootstrap would otherwise leave an older plugin (a stale cached skill/agents)

@@ -140,3 +140,13 @@ describe("enabledAnalysts: client is gated on uiTrack; behavior + fitness are un
     }
   });
 });
+
+describe("fitness analyst: config-from-env is shaped as 'no hard-coded connection string'", () => {
+  // Action Tracker F1/S1: the analyst authored "importing app.database fails fast without DATABASE_URL",
+  // unsatisfiable against the kit-owned app/database.py (it builds the engine from Lakebase metadata).
+  it("tells the analyst DATABASE_URL is an optional override, not a requirement", () => {
+    const p = TEST_ANALYST_CATALOGUE.fitness.focusPrompt;
+    expect(p).toMatch(/no connection string is hard-coded under app\//);
+    expect(p).toMatch(/DATABASE_URL only as an optional override/);
+  });
+});

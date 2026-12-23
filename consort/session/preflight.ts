@@ -24,6 +24,8 @@ import { kitVersion } from "../config/kit-bin.js";
 import { resolveConsortDir, featuresDir, featureDir } from "../config/consort-paths.js";
 import { readStoredConfig } from "../telemetry/home-config.js";
 import { isInsideEditor, extensionInstalled, findEditorCmd, hostEditor } from "../orchestrator/open/open-in-editor.js";
+import { summarizeStories, deriveFeaturePhase } from "../orchestrator/status/feature-status.js";
+import { parallelOpportunity, type ParallelOpportunity } from "../experiment/parallel-features.js";
 
 export interface PreflightBlob {
   /** ISO timestamp the blob was composed - the session treats an old blob as stale. */
@@ -91,6 +93,12 @@ export interface PreflightBlob {
      *  installed version when present; the latest-release / UPGRADE decision stays agent-side. */
     extension: { installed: boolean; version?: string };
   };
+  /** The deterministic PARALLEL opportunity: when 2+ committed features share the same ready next
+   *  phase, the exact one-door enact to drive them concurrently (`consort-drive --parallel …`). The
+   *  orchestrator SURFACES this as "parallel vs one-at-a-time" instead of guessing a command – the
+   *  engine, not the prompt, owns which path. null when there is no opportunity (0/1 feature ready,
+   *  or ready features at different phases). The human still chooses; this just hands over the path. */
+  parallel: ParallelOpportunity | null;
   /** Non-fatal issues collected while composing (a source that failed to read). */
   warnings: string[];
 }
@@ -253,6 +261,32 @@ export function buildPreflight(projectDir: string = process.cwd(), deps: Preflig
   const editor = { found: editorCmd !== null, cmd: editorCmd, host: hostEditor(env) };
   const offers_pending = ["dashboard", ...(inside ? [] : ["move-to-editor"]), "extension"];
 
+  // ── parallel: the deterministic fan-out opportunity. Map each COMMITTED feature (one carrying a
+  //    feature-request.md) to its ready NEXT phase from the per-story pipeline (the SAME derivation
+  //    consort-next uses), then let parallelOpportunity pick the lowest phase 2+ features share. The
+  //    engine hands the orchestrator the path; the orchestrator never authors a parallel command. ──
+  let parallel: ParallelOpportunity | null = null;
+  if (project.is_consort) {
+    try {
+      const consortDir = resolveConsortDir(projectDir);
+      const ready: Record<string, "design" | "build" | "deploy"> = {};
+      for (const id of readdirSync(featuresDir(consortDir), { withFileTypes: true })
+        .filter((e) => e.isDirectory())
+        .map((e) => e.name)) {
+        if (!existsSync(join(featureDir(consortDir, id), "feature-request.md"))) continue; // not a committed feature
+        const phase = deriveFeaturePhase(summarizeStories(consortDir, id));
+        // null (requested, design not yet run) or "design" => design-ready; "build" => build-ready;
+        // "complete" (built + accepted) => deploy-ready. Those are the three parallel-drivable phases.
+        if (phase === null || phase === "design") ready[id] = "design";
+        else if (phase === "build") ready[id] = "build";
+        else if (phase === "complete") ready[id] = "deploy";
+      }
+      parallel = parallelOpportunity(ready);
+    } catch {
+      warnings.push("parallel: could not enumerate feature readiness");
+    }
+  }
+
   return {
     preflight_at: new Date().toISOString(),
     project,
@@ -262,6 +296,7 @@ export function buildPreflight(projectDir: string = process.cwd(), deps: Preflig
     first_project: { offered_before: offeredBefore },
     env: { inside_editor: inside, editor },
     tooling: { offers_pending, extension },
+    parallel,
     warnings,
   };
 }

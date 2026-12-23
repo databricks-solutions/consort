@@ -33,6 +33,12 @@ export interface TimelineTurn {
   eventIndex: number | null; // the turn's event-log index, so the scrubber can move the board to it
   tsStart: string | null; // the turn's start timestamp
   tsEnd: string | null; // the next turn's start — [tsStart, tsEnd) is this turn's span, for per-line ts interpolation
+  featureId?: string; // which feature this turn belongs to (set only in the merged SPRINT timeline)
+}
+
+/** The feature's short tag for a badge: "F2-stock-adjustment" → "F2". */
+export function featureTag(featureId: string): string {
+  return (featureId.split("-")[0] || featureId).toUpperCase();
 }
 export interface ActivityTimeline {
   total: number;
@@ -66,7 +72,20 @@ const VERB_TONE: Record<string, string> = {
 };
 const displayVerb = (v: string | undefined): string => (v === "Bash" ? "Command" : v ?? "");
 
-export function AgentLogReplay({ timeline, lineAt, fill = false }: { timeline: ActivityTimeline | null; lineAt: number; fill?: boolean }) {
+export function AgentLogReplay({
+  timeline,
+  lineAt,
+  fill = false,
+  featureFilter = null,
+}: {
+  timeline: ActivityTimeline | null;
+  lineAt: number;
+  fill?: boolean;
+  // Cascades the event log's feature-filter toggle into the steps pane: when set, the active turn is
+  // scoped to THIS feature's turns in the merged sprint timeline (the pane shows that feature's latest
+  // turn as of the shared playhead, instead of whichever lane the global playhead happened to land on).
+  featureFilter?: string | null;
+}) {
   const currentRef = useRef<HTMLDivElement | null>(null);
   // Keep the current (newest-revealed) line in view as the playhead advances.
   useEffect(() => {
@@ -85,9 +104,14 @@ export function AgentLogReplay({ timeline, lineAt, fill = false }: { timeline: A
   // The ONE turn the playhead is in — the turn whose line range contains the current line. The panel
   // shows ONLY this turn; crossing into the next turn's range (a checkpoint) switches it to that
   // agent. Before the first line, show the first turn that has lines.
-  const withLines = timeline.turns.filter((t) => t.lineCount > 0);
+  // When a feature filter is active (cascaded from the event log), restrict the candidate turns to that
+  // feature – so the pane tracks the filtered lane, not whichever lane the global playhead is on.
+  const withLines = timeline.turns.filter((t) => t.lineCount > 0 && (!featureFilter || t.featureId === featureFilter));
   const turn =
     withLines.find((t) => currentIdx >= t.startLine && currentIdx < t.startLine + t.lineCount) ??
+    // Playhead not inside a matching-feature turn (e.g. it sits in another lane's turn): show the
+    // filtered feature's LATEST turn starting at/before the playhead, so the pane still follows it.
+    [...withLines].reverse().find((t) => t.startLine <= currentIdx) ??
     (currentIdx < 0 ? withLines[0] : withLines[withLines.length - 1]) ??
     null;
 
@@ -115,6 +139,26 @@ export function AgentLogReplay({ timeline, lineAt, fill = false }: { timeline: A
           <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
             <span aria-hidden style={{ width: 9, height: 9, borderRadius: "50%", background: colorForRole(turn.role ?? ""), flex: "0 0 auto" }} />
             <span style={{ fontWeight: 700, fontSize: "0.74rem", color: "var(--text-strong)" }}>{label(turn.role)}</span>
+            {/* Feature badge – which lane's turn this is, in the merged sprint timeline. Only present
+                when the timeline spans multiple features (a parallel fan-out). */}
+            {turn.featureId ? (
+              <span
+                title={turn.featureId}
+                style={{
+                  fontSize: "0.56rem",
+                  fontWeight: 700,
+                  letterSpacing: "0.04em",
+                  color: "var(--surface-page)",
+                  background: "var(--status-accent)",
+                  borderRadius: 4,
+                  padding: "0 5px",
+                  lineHeight: 1.5,
+                  flex: "0 0 auto",
+                }}
+              >
+                {featureTag(turn.featureId)}
+              </span>
+            ) : null}
             <span style={{ fontSize: "0.58rem", color: "var(--text-faint)", fontVariantNumeric: "tabular-nums" }}>
               turn #{turn.ordinal}
               {turn.label ? ` · ${turn.label}` : ""}

@@ -446,6 +446,15 @@ export interface FeatureEstimate {
 export const planningEstimatesJson = (tdd: string): string => join(planningDir(tdd), "estimates.json");
 
 /** Read the planning estimates (feature-level t-shirt sizes). Empty when none. */
+/** Declared backlog ids that name NO proposed feature: absent from planning/estimates.json AND with no
+ *  feature-request.md. Empty when there are no estimates yet (a seed or resumed project declares its
+ *  features by their requests), so it only refuses an id the planning lane never proposed. */
+export function unknownBacklogFeatures(tdd: string, ids: string[]): string[] {
+  const estimated = new Set(readEstimates(tdd).map((e) => e.feature_id));
+  if (estimated.size === 0) return [];
+  return ids.filter((id) => !estimated.has(id) && !hasFeatureRequest(tdd, id));
+}
+
 export function readEstimates(tdd: string): FeatureEstimate[] {
   const file = planningEstimatesJson(tdd);
   if (!fs.existsSync(file)) return [];
@@ -568,6 +577,10 @@ export function syncBacklog(tdd: string, sprint: string): SprintBacklog {
   // every committed request is in scope (unchanged behavior).
   const requested = readRequested(tdd, sprint);
   const scope: Set<string> | undefined = requested ? new Set(requested) : undefined;
+  // No requested.json for THIS sprint: the unscoped fallback is only single-sprint/legacy safe. A
+  // feature another sprint already owns (its request still on disk after it shipped) is never in
+  // THIS sprint's backlog, so a later sprint cannot re-commit an earlier sprint's features.
+  const ownedElsewhere = scope ? new Set<string>() : featuresOwnedByOtherSprints(tdd, sprint);
   const committed = fs.existsSync(root)
     ? fs
         .readdirSync(root)
@@ -575,7 +588,7 @@ export function syncBacklog(tdd: string, sprint: string): SprintBacklog {
           try {
             if (!fs.statSync(join(root, d)).isDirectory()) return false;
             if (!fs.existsSync(join(root, d, "feature-request.md"))) return false;
-            return scope ? scope.has(d) : true;
+            return scope ? scope.has(d) : !ownedElsewhere.has(d);
           } catch {
             return false;
           }
@@ -589,4 +602,47 @@ export function syncBacklog(tdd: string, sprint: string): SprintBacklog {
   const backlog: SprintBacklog = { sprint, features };
   writeBacklog(tdd, backlog);
   return backlog;
+}
+
+/** The raw `## F...` heading tokens in `planning/feature-proposals.md` (the Spec Author's candidates).
+ *  Raw tokens: a positional `## F1` and the authored folder id `F1-stock-visibility` are different id
+ *  spaces, so match candidates against feature ids with {@link sameFeatureId}. [] when absent. */
+export function proposalHeadingIds(tdd: string): string[] {
+  try {
+    const md = fs.readFileSync(featureProposalsMd(tdd), "utf8");
+    return [...md.matchAll(/^##\s+(F\S+)/gm)].map((m) => m[1]);
+  } catch {
+    return [];
+  }
+}
+
+/** Whether a proposal heading token names the same feature as a feature id: equal, or a positional
+ *  `F1` heading for the authored `F1-meetings` folder. */
+export function sameFeatureId(heading: string, featureId: string): boolean {
+  return heading === featureId || featureId.startsWith(`${heading}-`) || heading.startsWith(`${featureId}-`);
+}
+
+/** Feature ids an EARLIER/OTHER sprint already owns: the union of every other sprint's requested.json
+ *  and backlog.json. A later sprint plans only features no other sprint owns. Without this, the
+ *  single-sprint fallbacks (an unscoped backlog projection, a project-global feature-proposals.md and
+ *  estimates.json) made sprint 2 read as fully planned and re-commit sprint 1's shipped features. */
+export function featuresOwnedByOtherSprints(tdd: string, sprint: string): Set<string> {
+  const owned = new Set<string>();
+  let sprints: string[] = [];
+  try {
+    sprints = fs.readdirSync(sprintsDir(tdd)).filter((s) => s !== sprint && fs.statSync(join(sprintsDir(tdd), s)).isDirectory());
+  } catch {
+    return owned;
+  }
+  for (const s of sprints) {
+    for (const id of readRequested(tdd, s) ?? []) owned.add(id);
+    for (const f of readBacklog(tdd, s).features) owned.add(f.id);
+  }
+  return owned;
+}
+
+/** The proposal candidates that are FRESH for this sprint (not owned by another sprint). */
+export function freshProposalCandidates(tdd: string, sprint: string): string[] {
+  const owned = [...featuresOwnedByOtherSprints(tdd, sprint)];
+  return proposalHeadingIds(tdd).filter((h) => !owned.some((id) => sameFeatureId(h, id)));
 }

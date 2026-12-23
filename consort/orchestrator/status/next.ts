@@ -92,7 +92,7 @@ export interface NextSnapshot {
   /** The single next action the deterministic engine would take (nextTransition),
    *  as a stable kind + a one-line human description. The options[] below expand
    *  this into the full decision menu. */
-  primary_action: { kind: string; describe: string };
+  primary_action: { kind: string; describe: string; lane?: string };
   /** The decision menu: every valid next choice, each with its enact command +
    *  hil_prompt. Always includes a "hold" checkpoint option. */
   options: NextOption[];
@@ -553,7 +553,9 @@ export function buildNextSnapshot(
     open_gates: openGatesOf(action),
     blockers: blockersOf(state),
   };
-  const primary = { kind: action.kind, describe: describeAction(action, { featureId: ctx.featureId }) };
+  // `lane` = the pipeline lane the next action belongs to (design / build / coarse / deploy / promote /
+  // planning / done): what a whole-flow caller (the sprint coordinator) keys its next phase bound on.
+  const primary = { kind: action.kind, describe: describeAction(action, { featureId: ctx.featureId }), lane: actionLane(action) };
   // Thread uiTrack from the derived state so option prompts (the intake gate) can be UI-track aware
   // even on the sprint path, where the CLI ctx carries no uiTrack (the state does, via deriveSprintPlanningState).
   const options = buildNextOptions(action, { ...ctx, uiTrack: ctx.uiTrack ?? state.uiTrack });

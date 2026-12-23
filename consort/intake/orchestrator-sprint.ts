@@ -12,6 +12,7 @@
 // in the consort-drive CLI. The sprint-level reads (backlog manifest,
 // planning state) are the I/O helpers below, used to build those effects.
 
+import { readDeliveredFeatures } from "../experiment/sprint-delivery.js";
 import type { DriveState, WorkflowAction } from "../../consort/orchestrator/workflow/workflow-vocabulary.js";
 import { readSprintGates } from "../../consort/gates/sprint-gates.js";
 import {
@@ -23,6 +24,9 @@ import {
   readRequested,
   intakeReadyOnDisk,
   intakeApprovedOnDisk,
+  featuresOwnedByOtherSprints,
+  freshProposalCandidates,
+  sameFeatureId,
 } from "../../consort/config/consort-paths.js";
 import { resolveConsortSettings } from "../../consort/orchestrator/settings/project-settings.js";
 import { designGuideConformance } from "../../consort/session/response-formatter.js";
@@ -66,8 +70,17 @@ export function deriveSprintPlanningState(
   sprint: string,
   opts: { skipSizing?: boolean } = {},
 ): DriveState {
-  const proposed = fs.existsSync(featureProposalsMd(consortDir));
-  const estimated = hasEstimates(consortDir);
+  // feature-proposals.md and estimates.json are PROJECT-global, so on a LATER sprint they still hold the
+  // earlier sprint's (shipped) candidates. A sprint counts as proposed only when the proposals name a
+  // candidate NO other sprint owns, and as estimated only when those fresh candidates are sized. With no
+  // other sprint (a single-sprint project) both reduce to the original file-exists checks, unchanged.
+  const otherSprintsOwn = featuresOwnedByOtherSprints(consortDir, sprint).size > 0;
+  const fresh = otherSprintsOwn ? freshProposalCandidates(consortDir, sprint) : [];
+  const proposed = fs.existsSync(featureProposalsMd(consortDir)) && (!otherSprintsOwn || fresh.length > 0);
+  const sizedIds = readEstimates(consortDir).map((e) => e.feature_id);
+  const estimated = otherSprintsOwn
+    ? fresh.length > 0 && fresh.every((c) => sizedIds.some((id) => sameFeatureId(c, id)))
+    : hasEstimates(consortDir);
   const backlog = readBacklog(consortDir, sprint).features;
   // backlogCommitted <- the human SELECTED the sprint's features at the backlog gate:
   // requested.json declares the committed membership. A legacy/unscoped run (no
@@ -111,7 +124,12 @@ export function deriveSprintPlanningState(
   // stale `planning-complete` checkpoint that made a FINISHED sprint read as mid-flight (awaiting_human
   // false) and blocked a clean-stop-gated upgrade. Empty backlog ⇒ false; a just-authored feature has
   // no stories ⇒ deriveFeaturePhase null ⇒ not "complete", so planning never mis-reads as done.
-  const sprintDelivered = backlog.length > 0 && backlog.every((f) => deriveFeaturePhase(summarizeStories(consortDir, f.id)) === "complete");
+  // A PARALLEL sprint records delivery in sprints/<s>/delivered.json (a lane's merge); its stories' pipeline
+  // lives in the lane's corpus, so the main corpus may not show them complete. Either signal counts.
+  const deliveredIds = readDeliveredFeatures(consortDir, sprint);
+  const sprintDelivered =
+    backlog.length > 0 &&
+    backlog.every((f) => deliveredIds.includes(f.id) || deriveFeaturePhase(summarizeStories(consortDir, f.id)) === "complete");
   return {
     phase: "planning",
     uiTrack,
@@ -133,8 +151,20 @@ export function deriveSprintPlanningState(
  *  (surface + halt, a failure). Either one means the step did not finish, and
  *  the sprint must stop rather than advance to the next feature/sprint (else a
  *  later claim hits `already-claimed-other` on the still-open feature). */
+/** A sprint feature halted at a HITL gate INSIDE ITS PERSISTENT LANE (the one-door interactive serial
+ *  path): the gate state lives in the lane worktree (`laneDir`), so the approval must target it with
+ *  `--project-dir <laneDir>`. `approve` is the exact `consort-approve-gate` enact read from the lane's
+ *  next.json. Distinct from `pendingGate` (a main-worktree gate), so the caller surfaces it lane-scoped. */
+export interface LaneGateHalt {
+  describe: string | null;
+  approve: { bin: string; args: string[] } | null;
+  laneDir: string;
+}
+
 export interface DriveStepResult {
   pendingGate?: WorkflowAction;
+  /** Halted at a HITL gate inside a persistent lane (interactive serial sprint). */
+  laneGate?: LaneGateHalt;
   /** Paused awaiting HUMAN INPUT the machine cannot synthesize – the Product
    *  Owner's feature-request(s) at `author-requests`. Distinct from `pendingGate`
    *  (which is an APPROVAL of already-produced work): here NOTHING has been
@@ -185,6 +215,9 @@ export interface RunSprintResult {
   features: string[];
   /** The HITL gate the run halted at (interactive mode), awaiting the human. */
   pendingGate?: WorkflowAction;
+  /** Halted at a HITL gate inside a feature's persistent lane (interactive serial sprint) – approve
+   *  with `--project-dir <laneDir>`. */
+  laneGate?: LaneGateHalt;
   /** The run halted awaiting HUMAN INPUT (the PO's feature-request(s) at
    *  `author-requests`) – nothing was produced yet, so the sprint did not run. */
   pendingInput?: WorkflowAction;
@@ -303,6 +336,11 @@ export async function runSprint(effects: SprintEffects): Promise<RunSprintResult
     }
     if (driven.pendingGate) {
       return { features, skipped, pendingGate: driven.pendingGate, pendingFeature: featureId };
+    }
+    if (driven.laneGate) {
+      // Halted at a HITL gate inside the feature's persistent lane – resumable (the lane is kept
+      // alive); surface it lane-scoped so the approval targets the lane's own gate state.
+      return { features, skipped, laneGate: driven.laneGate, pendingFeature: featureId };
     }
     if (driven.pendingInput) {
       return { features, skipped, pendingInput: driven.pendingInput, pendingFeature: featureId };

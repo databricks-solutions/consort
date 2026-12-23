@@ -236,3 +236,73 @@ describe("commitDriveStateForAccept (tracked drive-state audit unblocks the acce
     expect(await commitDriveStateForAccept(dir, "accept: nothing")).toBe(false);
   });
 });
+
+describe("commitExperimentCode (design-complete commits THIS feature's design corpus, scoped by featureCorpus)", () => {
+  it("force-includes the named feature's corpus (so a `--only design` drive leaves it committed), not another feature's", async () => {
+    const dir = mkTmp();
+    await gitInit(dir);
+    await configIdentity(dir);
+    // Base on main, then the experiment/feature line where design commits land (never a tier).
+    fs.mkdirSync(path.join(dir, "app"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "app/main.py"), "app = 1\n", "utf8");
+    await exec("git add -A && git commit -m base", { cwd: dir });
+    await exec("git checkout -b experiment", { cwd: dir });
+
+    // The design lane writes a GLOBAL design-system artifact + THIS feature's corpus, all
+    // untracked under .consort (which commitExperimentCode excludes by default), plus a DIFFERENT
+    // feature's corpus that must NOT be swept into this feature's commit.
+    const f2 = path.join(dir, ".consort/features/F2-stock-adjustment");
+    fs.mkdirSync(path.join(f2, "stories/S1/acs"), { recursive: true });
+    fs.writeFileSync(path.join(f2, "feature-spec.json"), '{"spec":1}\n', "utf8");
+    fs.writeFileSync(path.join(f2, "db-design.json"), '{"db":1}\n', "utf8");
+    fs.writeFileSync(path.join(f2, "test-list.json"), '{"tests":[]}\n', "utf8");
+    fs.writeFileSync(path.join(f2, "pipeline.json"), '{"stories":{}}\n', "utf8");
+    fs.writeFileSync(path.join(f2, "stories/S1/story.json"), '{"story":1}\n', "utf8");
+    fs.mkdirSync(path.join(dir, ".consort/design"), { recursive: true });
+    fs.writeFileSync(path.join(dir, ".consort/design/design-guide.json"), '{"guide":1}\n', "utf8");
+    const f3 = path.join(dir, ".consort/features/F3-inbound-receipt");
+    fs.mkdirSync(f3, { recursive: true });
+    fs.writeFileSync(path.join(f3, "feature-spec.json"), '{"spec":3}\n', "utf8");
+
+    const committed = await commitExperimentCode(dir, "design: capture F2 corpus", {
+      featureCorpus: "F2-stock-adjustment",
+    });
+    expect(committed).toBe(true);
+
+    const files = await exec("git show --name-only --pretty=format: HEAD", { cwd: dir });
+    // The global design system AND this feature's full corpus are committed...
+    expect(files).toMatch(/\.consort\/design\/design-guide\.json/);
+    expect(files).toMatch(/features\/F2-stock-adjustment\/feature-spec\.json/);
+    expect(files).toMatch(/features\/F2-stock-adjustment\/test-list\.json/);
+    expect(files).toMatch(/features\/F2-stock-adjustment\/pipeline\.json/);
+    expect(files).toMatch(/features\/F2-stock-adjustment\/stories\/S1\/story\.json/);
+    // ...but NOT a different feature's corpus (scoped to the one named feature).
+    expect(files).not.toMatch(/features\/F3-inbound-receipt/);
+    // This feature's corpus is now clean in the tree (no strand for the next fork).
+    const status = await exec("git status --porcelain", { cwd: dir });
+    expect(status).not.toMatch(/features\/F2-stock-adjustment/);
+  });
+
+  it("without featureCorpus stays code-only: a build-cycle commit never sweeps the design corpus", async () => {
+    const dir = mkTmp();
+    await gitInit(dir);
+    await configIdentity(dir);
+    fs.mkdirSync(path.join(dir, "app"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "app/main.py"), "app = 1\n", "utf8");
+    await exec("git add -A && git commit -m base", { cwd: dir });
+    await exec("git checkout -b experiment", { cwd: dir });
+
+    // A feature corpus is present (untracked), plus a real code change. The build-cycle commit
+    // (no featureCorpus) must land the code but leave the corpus untouched.
+    const f2 = path.join(dir, ".consort/features/F2-stock-adjustment");
+    fs.mkdirSync(f2, { recursive: true });
+    fs.writeFileSync(path.join(f2, "feature-spec.json"), '{"spec":1}\n', "utf8");
+    fs.writeFileSync(path.join(dir, "app/main.py"), "app = 2\n", "utf8");
+
+    const committed = await commitExperimentCode(dir, "green: build cycle");
+    expect(committed).toBe(true);
+    const files = await exec("git show --name-only --pretty=format: HEAD", { cwd: dir });
+    expect(files).toMatch(/app\/main\.py/);
+    expect(files).not.toMatch(/features\/F2-stock-adjustment/);
+  });
+});

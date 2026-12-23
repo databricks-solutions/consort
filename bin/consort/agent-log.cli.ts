@@ -11,6 +11,8 @@
 //
 // Exit codes: 0 ok; 2 bad args; 3 emit/validation failure.
 
+import { dirname } from "node:path";
+import { buildAuthoredScaffoldClaim } from "../../consort/smells/scaffold-ownership.js";
 import { isCliEntry } from "@databricks-solutions/lakebase-scm-utils/util";
 import { resolveConsortDir, ARTIFACT_ROOT } from "../../consort/config/consort-paths.js";
 import {
@@ -331,6 +333,19 @@ export function runAgentLogCli(argv: string[]): number {
  *  which story to send back (the probe falls back to the active build story). */
 function mirrorBlockingSmell(consortDir: string, event: string, slots: Record<string, unknown>): void {
   if (event !== "smell.flagged" || typeof slots.smell !== "string") return;
+  // A scaffold-defect halts for the HIL because only the kit can fix its own scaffold. When every file
+  // it names was authored during this build (a test helper, not a kit file), it is a test-authoring
+  // defect: do not halt; the failing test takes the build's own assess route.
+  if (slots.smell === "scaffold-defect" && typeof slots.detail === "string") {
+    const authored = buildAuthoredScaffoldClaim(dirname(consortDir), slots.detail);
+    if (authored) {
+      process.stderr.write(
+        `consort-log: scaffold-defect not recorded as blocking: ${authored.join(", ")} ${authored.length === 1 ? "was" : "were"} ` +
+          `authored in this build, not scaffolded by the kit; the failing test goes to the Navigator's assess.\n`,
+      );
+      return;
+    }
+  }
   recordBlockingSmellFlag(consortDir, slots.smell, typeof slots.detail === "string" ? slots.detail : undefined, {
     story_id: typeof slots.story === "string" ? slots.story : undefined,
     ac_id: typeof slots.ac === "string" ? slots.ac : undefined,

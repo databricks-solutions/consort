@@ -15,6 +15,7 @@ import {
   DashboardState,
   FeatureStatus,
   NextJson,
+  ParallelLanes,
   PendingPermission,
   Role,
   SnapshotInputs,
@@ -555,6 +556,20 @@ export function readSnapshot(events: AgentLogEvent[], generatedAt: string): Snap
  *             snapshot half (progress/gates/story status) always reflects NOW regardless;
  *             `atLive` and `snapshotAsOf` on the result tell the UI how to label it.
  */
+/** Read the parallel-lane manifest (`.consort/parallel/lanes.json`) the coordinator writes during a
+ *  `consort-drive --parallel` fan-out, or null when no parallel run is/was active. Best-effort: a
+ *  missing/partial file reads as null (no swimlanes), never an error. */
+export function readLaneManifest(): ParallelLanes | null {
+  try {
+    const p = join(consortDir(), "parallel", "lanes.json");
+    if (!existsSync(p)) return null;
+    const m = JSON.parse(readFileSync(p, "utf8")) as ParallelLanes;
+    return Array.isArray(m?.lanes) && m.lanes.length > 0 ? m : null;
+  } catch {
+    return null;
+  }
+}
+
 export function buildState(upTo?: number): DashboardState {
   const generatedAt = new Date().toISOString();
   const dir = projectDir();
@@ -563,9 +578,10 @@ export function buildState(upTo?: number): DashboardState {
     return {
       ...emptyState(dir, generatedAt),
       error: noSftddMessage(dir),
+      parallel: readLaneManifest(),
     };
   }
 
   const events = readEvents();
-  return fold(events, readSnapshot(events, generatedAt), upTo);
+  return { ...fold(events, readSnapshot(events, generatedAt), upTo), parallel: readLaneManifest() };
 }

@@ -15,6 +15,7 @@
 // --dry-run computes + prints the SINGLE next action and the commands it would
 // run, then exits (no execution) - a safe "what will the driver do next?".
 
+import { persistentLanePath } from "../../consort/experiment/lane-root.js";
 import treeKill from "tree-kill";
 import { consortEnv } from "../../consort/config/consort-env.js";
 import {
@@ -24,6 +25,7 @@ import {
   featuresDir,
   hasFeatureRequest,
   featureProposalsMd,
+  proposalHeadingIds,
 } from "../../consort/config/consort-paths.js";
 import { migrateLegacyArtifactDir } from "../../consort/config/migrate-artifact-dir.js";
 import * as fs from "node:fs";
@@ -39,10 +41,11 @@ import { commitExperimentCode, ProtectedBranchCommitError, isAuthExpiredSummary 
 import { runDriver, driverBoundOptions, ProtocolViolationError, UnexpectedCallbackError, type DriveEffects, type DriverBound, type RunDriverResult } from "../../consort/orchestrator/drive/orchestrator-run.js";
 import type { DriveState } from "../../consort/orchestrator/workflow/workflow-vocabulary.js";
 import { writeEscalation } from "../../consort/gates/escalation.js";
-import { resyncOffTreeStampIfPresent, defaultRunVerify } from "../../consort/deploy/deploy.js";
+import { resyncOffTreeStampIfPresent, defaultRunVerify, resolveDeployTarget, readProjectInstance } from "../../consort/deploy/deploy.js";
 import { RouteContractError } from "../../consort/orchestrator/steps/assert-route-satisfiable.js";
 import { emitNextJson, buildNextSnapshot } from "../../consort/orchestrator/status/next.js";
 import { emitAgentLogEvent } from "../../consort/logging/agent-log.js";
+import { closeParallelSprint } from "../../consort/experiment/sprint-close.js";
 import { resetStaleTerminalPhase } from "../../consort/gates/workflow-phase.js";
 import {
   isHitlGateAction,
@@ -51,7 +54,8 @@ import {
   type PauseMilestone,
   type WorkflowAction,
 } from "../../consort/orchestrator/drive/orchestrator-drive.js";
-import { gatedStopWhen, pendingGateOf, pendingInputOf, stepResultOf } from "../../consort/orchestrator/drive/drive-decisions.js";
+import { readDeliveredFeatures, recordFeatureDelivered } from "../../consort/experiment/sprint-delivery.js";
+import { claimedBranchPrep, gatedStopWhen, pendingGateOf, pendingInputOf, stepResultOf } from "../../consort/orchestrator/drive/drive-decisions.js";
 import {
   buildDriveEffects,
   commandsForAction,
@@ -71,7 +75,7 @@ import {
 import { resolveConsortSettings, applyProjectOverrides } from "../../consort/orchestrator/settings/project-settings.js";
 import { describeAction, approveHint, makeOnAction, parkedGateSurfacedEvent, gateAlreadySurfaced } from "../../consort/logging/orchestrator-logging.js";
 import { kitVersion, exportConsortVersionEnv } from "../../consort/config/kit-bin.js";
-import { isForeignFeatureClaim, readWorkflowState } from "@databricks-solutions/lakebase-scm-utils/lakebase";
+import { checkoutPaired, isForeignFeatureClaim, readWorkflowState } from "@databricks-solutions/lakebase-scm-utils/lakebase";
 import { isCliEntry } from "@databricks-solutions/lakebase-scm-utils/util";
 import { driveAuthPreflight } from "../../consort/orchestrator/provisioning/credentials.js";
 import { writeRunConfig } from "../../consort/session/run-config.js";
@@ -88,6 +92,9 @@ import {
   ArtifactOutOfRootError,
   CliEffectError,
 } from "../../consort/orchestrator/drive/claude-runner.js";
+import { runParallelFeatures, PARALLEL_PHASES, driveFeatureInPersistentLane, runParallelSprintInteractive, planThenFanOutSprint, type SprintLaneOutcome } from "../../consort/experiment/parallel-features.js";
+import { laneRecordDir, writeLaneManifest, clearPriorSprintLaneManifest } from "../../consort/experiment/lane-manifest.js";
+import { DESIGN_SYSTEM_CLIENT_PATHS } from "../../consort/architecture/apply-theme.js";
 import { beginTelemetryRun, withTelemetry } from "../../consort/telemetry/with-telemetry.js";
 import { commandForFeaturePhase, outcomeForExit, type TelemetryCommand } from "../../consort/telemetry/allowlist.js";
 import { deriveFeaturePhase, summarizeStories } from "../../consort/orchestrator/status/feature-status.js";
@@ -109,6 +116,10 @@ function parseArgs(argv: string[]): ParsedArgs {
       case "--max-steps": out.maxSteps = Number(argv[++i]); break;
       case "--plan-only": out.planOnly = true; break;
       case "--only": out.only = argv[++i]; break;
+      case "--parallel": out.parallel = true; break;
+      case "--features": out.features = argv[++i]; break;
+      case "--cap": out.cap = Number(argv[++i]); break;
+      case "--base-ref": out.baseRef = argv[++i]; break;
       case "--pause-before": out.pauseBefore = argv[++i]; break;
       case "--gates": out.gates = argv[++i]; break;
       // Sizing (the Architect's t-shirt-sizing / planning-poker step) is ON by
@@ -129,10 +140,22 @@ function help(): string {
 
 Usage:
   consort-drive --feature <id> --only <design|build|deploy> [flags]
+  consort-drive --parallel --features <F2,F3,F4> [--only <phase>] [--cap N]   (fan out, one door)
+  consort-drive --sprint <name> --parallel [--cap N]   (fan the committed backlog out concurrently)
   (a feature drive must name its phase; --plan-only / --sprint are the planning entries)
 
 Flags:
-  --feature <id>       Feature to drive (required)
+  --feature <id>       Feature to drive (required for a single-feature drive)
+  --parallel           Fan --features out CONCURRENTLY, each in its own lane (git worktree +
+                       paired Lakebase branch), failure-isolated. The phase is --only
+                       (design|build|deploy); with no --only each lane runs the whole flow
+                       (design -> build -> deploy). This drive is the coordinator (it spawns
+                       per-lane leaf drives). The ONE door for parallel work.
+  --features <list>    Comma-separated feature ids to fan out under --parallel
+  --cap <n>            Max in-flight lanes under --parallel (default: build.parallelFeatureLaneCap, else 2)
+  --base-ref <ref>     --parallel design / from-scratch sprint: git ref to fork each new feature
+                       branch from (default: the project's current HEAD)
+  --project-dir <dir>  Project root (default: cwd)
   --project-dir <dir>  Project root (default: cwd)
   --tdd-dir <dir>      artifact root (default: <project-dir>/${ARTIFACT_ROOT}, honors legacy roots)
   --instance <id>      Lakebase instance id (threaded to experiment branch ops)
@@ -580,12 +603,7 @@ function featuresWithAuthoredRequest(consortDir: string): string[] {
  *  ids (`F1-stock-visibility`, ...). Callers MUST validate against the real
  *  folders before treating these as feature ids (see composeInputPause). */
 function proposedFeatureIds(consortDir: string): string[] {
-  try {
-    const md = fs.readFileSync(featureProposalsMd(consortDir), "utf8");
-    return [...md.matchAll(/^##\s+(F\S+)/gm)].map((m) => m[1]);
-  } catch {
-    return [];
-  }
+  return proposalHeadingIds(consortDir);
 }
 
 /** Compose the interactive pause message for the planning `author-requests` step.
@@ -651,6 +669,67 @@ function reportInput(action: WorkflowAction, sprint?: string, consortDir?: strin
 }
 
 /**
+/** Report the INTERACTIVE parallel sprint's aggregate (plan item E): each lane's gate halt with its
+ *  LANE-SCOPED approve command (`--project-dir <laneDir>`, so the approval lands in the lane's own
+ *  `.consort` where the resume reads it), the done lanes, and any failures. A halt is a clean, resumable
+ *  pause – exit 0 when every lane is done-or-halted; any lane FAILED exits non-zero. Exported for tests. */
+export function reportParallelSprintAggregate(outcomes: SprintLaneOutcome[], write: (s: string) => void): number {
+  const halted = outcomes.filter((o) => o.kind === "halted");
+  const hil = outcomes.filter((o) => o.kind === "hil");
+  const done = outcomes.filter((o) => o.kind === "done");
+  const failed = outcomes.filter((o) => o.kind === "fail");
+  const held = outcomes.filter((o) => o.kind === "held");
+  write(`\n=== /sprint --parallel (interactive) ===\n`);
+  for (const o of outcomes) {
+    if (o.kind === "done") {
+      write(`  ${o.featureId}: done\n`);
+      continue;
+    }
+    if (o.kind === "held") {
+      // Never started: a serial sprint HALTED at an earlier feature's failure. Not a failure of its
+      // own – surface it as held so it is never mistaken for "blocked".
+      write(`  ${o.featureId}: held (not started – the sprint stopped at an earlier feature; resolve that, then re-run)\n`);
+      continue;
+    }
+    if (o.kind === "fail") {
+      write(`  ${o.featureId}: FAILED${o.error ? ` (${o.error})` : ""}\n`);
+      continue;
+    }
+    if (o.kind === "hil") {
+      // RAISED TO HIL: a resumable escalation (e.g. a spec-defect), NOT a failure. The human resolves
+      // it in the lane (typically reopen the story + re-author the offending test), then re-runs. The
+      // lane worktree is kept alive, so the dashboard shows its board with the escalation turn in red.
+      write(
+        `  ${o.featureId}: RAISED TO HIL${o.describe ? ` – ${o.describe}` : ""}\n` +
+          `          resolve in the lane (reopen the story + re-author), then re-run /sprint --parallel\n`,
+      );
+      continue;
+    }
+    const approve = o.approve
+      ? `${o.approve.bin} ${o.approve.args.join(" ")} --project-dir ${o.laneDir}`
+      : `consort-approve-gate --feature ${o.featureId} --approver <you> --project-dir ${o.laneDir}`;
+    write(`  ${o.featureId}: GATE awaiting approval${o.describe ? ` – ${o.describe}` : ""}\n          ${approve}\n`);
+  }
+  const heldNote = held.length ? `, ${held.length} held (not started)` : "";
+  write(
+    `\n${halted.length} at a gate, ${hil.length} raised to HIL, ${done.length} done, ${failed.length} failed${heldNote}. ` +
+      `Approve each gate IN ITS LANE (commands above), resolve any HIL (reopen + re-author), then re-run ` +
+      `/sprint --parallel to resume (each lane's worktree is kept alive and resumes in place).\n`,
+  );
+  if (failed.length > 0) {
+    // A real feature ERROR is a Raise-to-HITL: STOP and hand it to the human (exit 3), never report it
+    // as a routine "blocked" aggregate. The failing lane's worktree is kept for diagnosis.
+    write(
+      `\n[sprint] RAISED TO HITL – ${failed.map((f) => f.featureId).join(", ")} failed. ` +
+        `Resolve the root cause (consort-diagnose for the forensics), then re-run to resume; the sprint does NOT move on by itself.\n`,
+    );
+    return 3;
+  }
+  // done-or-halted-or-hil-or-held are all clean/resumable: exit 0.
+  return 0;
+}
+
+/**
  * Tier-1 sprint mode (`--sprint <name>`, no `--feature`): the `/sprint`
  * orchestrator. Drives sprint planning to the plan gate, then claims + drives
  * each backlog feature. `--plan-only` runs planning only (the `/plan` command).
@@ -674,6 +753,84 @@ async function runSprintMode(args: ParsedArgs): Promise<number> {
   const gates = effectiveGates(args, projectDir);
   const interactive = gates === "interactive";
   const skipSizing = !settings.plan.sizing;
+
+  // `/sprint --parallel` (or `build.parallelFeatureLanes`): once the backlog is committed, fan the
+  // sprint's features out CONCURRENTLY through the SAME one-door coordinator (`consort-drive --parallel`'s
+  // engine) – each running its whole design -> build -> deploy in an isolated lane – instead of the serial
+  // per-feature loop below. PLANNING is NOT parallelizable (one shared sub-machine): when the backlog is
+  // not yet committed, runBody drives planning first (pausing at its gates), then fans the committed
+  // backlog out in the SAME invocation. A lone-feature sprint takes the serial path. Reuses
+  // runParallelFeatures verbatim – no second machinery, no gate-aggregation fork.
+  // A previous sprint's lane manifest would keep the board on that sprint's lanes through this sprint's
+  // planning (none of its features is in this backlog): clear it so the board shows this run.
+  clearPriorSprintLaneManifest(projectDir, backlogFeatureIds(readSprintBacklog(consortDir, sprint)));
+  const parallelRequested = Boolean(args.parallel || settings.build.parallelFeatureLanes);
+  // Fan the committed backlog out, or undefined when there is nothing to parallelize yet (<2 committed
+  // features: planning not done, or a lone-feature sprint).
+  const fanOutSprint = async (): Promise<number | undefined> => {
+    const featureIds = backlogFeatureIds(readSprintBacklog(consortDir, sprint));
+    if (featureIds.length >= 2) {
+      const cap = args.cap ?? settings.build.parallelFeatureLaneCap ?? 2;
+      // Each lane forks a FRESH worktree from baseRef (HEAD): commit the planning corpus FIRST so the
+      // lanes inherit nfrs.md/design/feature-requests instead of aborting on `missing input "nfrs"`.
+      await commitPlanningCorpus({ projectDir, consortDir, sprint });
+      const baseRef = execFileSync("git", ["rev-parse", "HEAD"], { cwd: projectDir }).toString().trim();
+      // Already-delivered features (merged; their lanes reclaimed) are never re-driven, and each lane that
+      // reaches `done` is recorded so a later re-run knows it shipped (consort/experiment/sprint-delivery).
+      const delivered = readDeliveredFeatures(consortDir, sprint);
+      const onDelivered = (id: string): void => recordFeatureDelivered(consortDir, sprint, id);
+      const toDrive = featureIds.filter((id) => !delivered.includes(id));
+      if (delivered.length > 0) {
+        process.stderr.write(`[drive] /sprint --parallel: already delivered (not re-driven): ${delivered.join(", ")}\n`);
+      }
+      process.stderr.write(
+        `[drive] /sprint --parallel${interactive ? " (interactive)" : ""}: fanning out ${toDrive.length} of ${featureIds.length} features ` +
+          `(${toDrive.join(", ")}) at cap ${cap} – each full design -> build -> deploy in its own lane.\n`,
+      );
+      // INTERACTIVE (plan item E): each lane halts at its OWN gates; aggregate the per-lane halts and
+      // surface them together (approve in each lane + re-run to resume), each in a PERSISTENT worktree
+      // (A's primitive) reused across re-runs. PROXY stays the headless drive-everything-to-done fan-out.
+      if (interactive) {
+        const persistentPathFor = (id: string) => persistentLanePath(projectDir, id);
+        const outcomes = await runParallelSprintInteractive({
+          projectDir,
+          featureIds,
+          cap,
+          baseRef,
+          persistentPathFor,
+          laneMirrorDirFor: (id) => laneRecordDir(projectDir, id),
+          delivered,
+          onDelivered,
+        });
+        const code = reportParallelSprintAggregate(outcomes, (s) => process.stderr.write(s));
+        closeSprintInMain(featureIds);
+        return code;
+      }
+      const code = await runParallelFeatures({ projectDir, phase: "sprint", featureIds, cap, baseRef, delivered, onDelivered });
+      closeSprintInMain(featureIds);
+      return code;
+    }
+    return undefined;
+  };
+  // After the fan-out, record the outcome in the MAIN corpus: the lanes recorded into their own logs, so the
+  // main board stayed on the plan gate and next.json on the previous sprint. Close each delivered feature in
+  // the main log (shipped) and refresh the sprint's next.json, as the serial path does at its stop.
+  const closeSprintInMain = (backlog: string[]): void => {
+    try {
+      const r = closeParallelSprint({ consortDir, backlog, delivered: readDeliveredFeatures(consortDir, sprint) });
+      if (r.closed.length > 0) {
+        process.stderr.write(`[drive] /sprint --parallel: recorded ${r.closed.join(", ")} shipped${r.sprintComplete ? `; ${sprint} complete` : ""}\n`);
+      }
+      const snap = buildNextSnapshot("sprint", deriveSprintPlanningState(consortDir, sprint, { skipSizing }), { sprint, version: kitVersion() });
+      fs.writeFileSync(path.join(consortDir, "next.json"), JSON.stringify(snap, null, 2) + "\n", "utf8");
+    } catch {
+      /* best-effort: the main record is a view aid; never fail a finished sprint on it */
+    }
+  };
+  if (parallelRequested) {
+    const fanned = await fanOutSprint();
+    if (fanned !== undefined) return fanned;
+  }
 
   // Correspondence step 0 (the kickoff): record the /sprint command that STARTED this session, so a
   // recorded capture's transcript begins where the user begins – the real /sprint, not the first agent
@@ -793,6 +950,38 @@ async function runSprintMode(args: ParsedArgs): Promise<number> {
     onNotice: (m) => process.stderr.write(m),
   });
 
+  // The feature the serial loop is on, so a failure can be pinned to it (dashboard + halt report).
+  let currentFeature: { id: string; idx: number } | null = null;
+  // Publish the sprint's feature TRACKS so the dashboard shows them in EVERY gate mode (serial = cap-1
+  // lanes, same board as a fan-out). Statuses derive from the loop index: earlier features done, the
+  // current one running (or `fail` + its reason when it errored), later ones pending. An interactive
+  // sprint drives each feature in its own lane (its mirror is the board). A proxy sprint drives EVERY
+  // feature in the MAIN worktree, so each started feature's board is the main corpus, marked
+  // `sharedCorpus` so the dashboard folds it pinned to that feature: a FINISHED feature keeps its full
+  // timeline (it has no lane mirror; pointing it at one showed "turn timeline not retained").
+  const publishSprintTracks = (i: number, failure?: string): void => {
+    try {
+      const backlog = backlogFeatureIds(readSprintBacklog(consortDir, sprint));
+      const now = new Date().toISOString();
+      writeLaneManifest(projectDir, {
+        startedAt: now,
+        phase: "sprint",
+        cap: 1,
+        lanes: backlog.map((id, idx) => ({
+          featureId: id,
+          status: idx < i ? "ok" : idx === i ? (failure ? "fail" : "running") : "pending",
+          ...(idx <= i && !interactive
+            ? { recordDir: consortDir, sharedCorpus: true }
+            : { recordDir: laneRecordDir(projectDir, id) }),
+          ...(idx <= i ? { startedAt: now } : {}),
+          ...(idx === i && failure ? { endedAt: now, error: failure } : {}),
+        })),
+      });
+    } catch {
+      /* best-effort: the manifest is a dashboard view aid, never load-bearing for the run */
+    }
+  };
+
   const effects: SprintEffects = {
     async drivePlanning() {
       const cfg = buildCfg(args, "");
@@ -836,16 +1025,13 @@ async function runSprintMode(args: ParsedArgs): Promise<number> {
       return backlogFeatureIds(readSprintBacklog(consortDir, sprint));
     },
     async commitAndPushRequests() {
-      // Commit the feature-requests planning authored + push the entry tier so
-      // each feature branch (which forks from origin/<parent>) inherits them. The
-      // add + commit are tolerant (a no-op when nothing changed, e.g. the requests
-      // were pre-seeded + already committed); a PUSH failure is loud, since a
-      // silent one resurfaces later as a cryptic Spec Author refusal on the fork.
-      const root = path.basename(consortDir);
-      for (const id of backlogFeatureIds(readSprintBacklog(consortDir, sprint))) {
-        await spawnCmd("git", ["add", "--", `${root}/features/${id}/feature-request.md`], projectDir).catch(() => undefined);
-      }
-      await spawnCmd("git", ["commit", "-m", `plan: ${sprint} feature-requests`], projectDir).catch(() => undefined);
+      // Commit the WHOLE planning corpus (product-overview, nfrs, design, backlog, feature-requests)
+      // + push the entry tier so each feature branch (which forks from origin/<parent>) inherits it.
+      // Committing only the feature-requests left nfrs.md/design/ uncommitted, so a fork's design drive
+      // aborted with `missing input "nfrs"`. commitPlanningCorpus is the single owner of WHAT to commit
+      // (tolerant add + commit, no-op when clean); the PUSH stays here (loud – a silent one resurfaces
+      // later as a cryptic Spec Author refusal on the fork).
+      await commitPlanningCorpus({ projectDir, consortDir, sprint });
       await spawnCmd("git", ["push", "origin", "HEAD"], projectDir);
     },
     async isFeatureShipped(featureId) {
@@ -882,9 +1068,38 @@ async function runSprintMode(args: ParsedArgs): Promise<number> {
       }
     },
     async claimFeature(featureId) {
-      await spawnCmd(lkShim, ["lakebase-scm-claim-feature-branch", featureId, "--project-dir", projectDir, "--json"], projectDir);
+      try {
+        await spawnCmd(lkShim, ["lakebase-scm-claim-feature-branch", featureId, "--project-dir", projectDir, "--json"], projectDir);
+      } catch (err) {
+        // Surface the SUBSTRATE's reason (its --json `error.message`, e.g. "Working tree has uncommitted
+        // changes; refusing to fork from staging"), not a bare "lk exited 3", so the halt names the cause.
+        throw new Error(`[sprint] RAISED TO HITL – could not claim ${featureId}: ${claimFailureReason(err)}`);
+      }
     },
     async driveFeature(featureId) {
+      // ONE-DOOR serial execution: an INTERACTIVE sprint drives each feature in its own PERSISTENT
+      // lane (cap-1), exactly like a parallel fan-out lane but sequential – so the dashboard sees the
+      // same per-feature tracks and the gitignored gate state survives a HITL halt (the worktree is
+      // kept alive). On a halt the gate is surfaced LANE-SCOPED (approve with --project-dir <laneDir>,
+      // so the approval lands in the lane's own .consort where the resume reads it). HEADLESS (--gates
+      // proxy) stays the in-process main-worktree drive below – the capture/replay/CI path relies on it.
+      if (interactive) {
+        const featureBranch = `feature-${featureId.toLowerCase()}`;
+        // Stable per project+feature worktree path, reused across /sprint re-invocations.
+        const laneWt = persistentLanePath(projectDir, featureId);
+        const baseRef = execFileSync("git", ["rev-parse", "HEAD"], { cwd: projectDir }).toString().trim();
+        const { outcome, laneDir } = await driveFeatureInPersistentLane({
+          projectDir,
+          featureId,
+          featureBranch,
+          persistentPath: laneWt,
+          baseRef,
+          laneMirrorDir: laneRecordDir(projectDir, featureId),
+        });
+        if ((outcome as { done?: true }).done) return {};
+        const h = outcome as { describe: string | null; approve: { bin: string; args: string[] } | null };
+        return { laneGate: { describe: h.describe, approve: h.approve, laneDir } };
+      }
       const cfg = buildCfg(args, featureId);
       // A fresh feature in the sprint loop (feature 2+, or the first feature of a
       // later sprint on the same project) must NOT inherit the PRIOR feature's
@@ -902,7 +1117,11 @@ async function runSprintMode(args: ParsedArgs): Promise<number> {
       });
       return stepResultOf(r);
     },
-    onFeature: (f, i) => process.stderr.write(`[sprint] feature ${i + 1}: ${f}\n`),
+    onFeature: (f, i) => {
+      process.stderr.write(`[sprint] feature ${i + 1}: ${f}\n`);
+      currentFeature = { id: f, idx: i };
+      publishSprintTracks(i);
+    },
     onSkip: (f, i) => process.stderr.write(`[sprint] feature ${i + 1}: ${f} – already shipped, skipping\n`),
   };
 
@@ -924,8 +1143,35 @@ async function runSprintMode(args: ParsedArgs): Promise<number> {
         reportInput(planning.pendingInput, sprint, consortDir);
         return 2;
       }
-      process.stderr.write(`[plan] ${sprint} planning complete (plan gate approved)\n`);
+      // Do NOT pass the plan gate without committing the plan: a later `--parallel` fan-out forks each
+      // lane from HEAD, so the planning corpus MUST be in a commit or the lanes abort on `missing input`.
+      await commitPlanningCorpus({ projectDir, consortDir, sprint });
+      process.stderr.write(`[plan] ${sprint} planning complete (plan gate approved; planning corpus committed)\n`);
       return 0;
+    } catch (err) {
+      process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+      return 1;
+    }
+  }
+
+  // `--sprint --parallel` whose backlog was not committed at entry: drive planning to completion here
+  // (it is serial), then fan the committed backlog out in THIS invocation. Before this, the drive fell
+  // through to the serial loop after planning and built every feature one at a time.
+  if (parallelRequested) {
+    try {
+      const fanned = await planThenFanOutSprint({
+        drivePlanning: () => effects.drivePlanning(),
+        onPlanningPaused: (planning) => {
+          if (planning.pendingGate) {
+            reportGate(planning.pendingGate, { sprint, consortDir });
+            return 0;
+          }
+          if (planning.pendingInput) reportInput(planning.pendingInput, sprint, consortDir);
+          return 2;
+        },
+        fanOut: fanOutSprint,
+      });
+      if (fanned !== undefined) return fanned;
     } catch (err) {
       process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
       return 1;
@@ -956,6 +1202,23 @@ async function runSprintMode(args: ParsedArgs): Promise<number> {
       reportGate(result.pendingGate, { sprint, featureId: result.pendingFeature, consortDir });
       return 0;
     }
+    if (result.laneGate) {
+      // A feature halted at a HITL gate INSIDE ITS PERSISTENT LANE: the gate state is in the lane
+      // worktree, so the approval MUST target it with `--project-dir <laneDir>` (else it writes the
+      // main project's .consort and the resume never sees it). Surface the lane-scoped approve.
+      const lg = result.laneGate;
+      const f = result.pendingFeature ?? "<feature-id>";
+      const approve = lg.approve
+        ? `${lg.approve.bin} ${lg.approve.args.join(" ")} --project-dir ${lg.laneDir}`
+        : `consort-approve-gate --feature ${f} --approver <you> --project-dir ${lg.laneDir}`;
+      if (result.pendingFeature) process.stderr.write(`[sprint] paused on ${result.pendingFeature} (in its lane)\n`);
+      process.stderr.write(
+        `[sprint] GATE awaiting human approval${lg.describe ? `: ${lg.describe}` : ""} (in the feature's lane).\n` +
+          `        Record your decision IN THE LANE with:\n          ${approve}\n` +
+          `        then re-run /sprint to continue (the lane is kept alive; it resumes in place).\n`,
+      );
+      return 0;
+    }
     if (result.pendingInput) {
       // Planning paused for the PO to author feature-request(s): the sprint did
       // NOT run (empty backlog). Report + exit non-zero so nothing treats it as a
@@ -967,7 +1230,18 @@ async function runSprintMode(args: ParsedArgs): Promise<number> {
     process.stderr.write(`[sprint] ${sprint} complete: ${result.features.length} feature(s)\n`);
     return 0;
   } catch (err) {
-    process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+    const msg = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`${msg}\n`);
+    if (currentFeature) {
+      // A feature ERRORED: the serial sprint STOPS here (never advances to the next feature) and
+      // RAISES TO HITL. Pin the failure + its reason to the feature so the dashboard shows WHY.
+      publishSprintTracks(currentFeature.idx, msg);
+      process.stderr.write(
+        `[sprint] RAISED TO HITL on ${currentFeature.id} – halting sprint ${sprint}. ` +
+          `Resolve the cause above, then re-run to resume from ${currentFeature.id}.\n`,
+      );
+      return 3;
+    }
     return 1;
   }
   };
@@ -1174,8 +1448,21 @@ export async function stopDrive(consortDir: string): Promise<number> {
   }
   await new Promise<void>((resolve) => treeKill(pid, "SIGTERM", () => resolve()));
   fs.rmSync(file, { force: true });
+  refreshNextJsonAfterStop(consortDir);
   process.stdout.write(`consort-drive: stopped the drive at pid ${pid} (whole process tree, executor children included).\n`);
   return 0;
+}
+
+/** A killed drive never reaches its own stop-time next.json write, so the snapshot stayed at the LAST
+ *  stop's feature (Action Tracker: the board fell back to F4-edit while F5 was the feature in flight).
+ *  Re-emit it for the feature the SCM claim says is in flight, from the state on disk. Best-effort. */
+export function refreshNextJsonAfterStop(consortDir: string, projectDir: string = path.dirname(consortDir)): void {
+  try {
+    const claimed = claimActiveForSnapshot(readWorkflowState(projectDir));
+    if (claimed) emitNextJson(consortDir, claimed, projectDir, { version: kitVersion() });
+  } catch {
+    /* advisory: never fail the stop */
+  }
 }
 
 /** The feature whose snapshot a sprint stop should emit, or undefined for the
@@ -1241,6 +1528,113 @@ function teeStderrToDriveLog(consortDir: string): void {
   }
 }
 
+/** The human-readable reason a feature claim failed, from the failing command's captured output: the
+ *  substrate's `--json` `{ ok:false, error:{ message } }` when present, else its last output line, else
+ *  the bare error message. Pure + exported for tests. */
+export function claimFailureReason(err: unknown): string {
+  const captured = err instanceof CliEffectError ? err.capturedOutput : undefined;
+  if (captured) {
+    const lines = captured.split("\n").map((l) => l.trim()).filter(Boolean);
+    for (const line of [...lines].reverse()) {
+      if (!line.startsWith("{")) continue;
+      try {
+        const msg = (JSON.parse(line) as { error?: { message?: string } }).error?.message;
+        if (msg) return msg;
+      } catch {
+        /* not JSON; keep scanning */
+      }
+    }
+    if (lines.length) return lines[lines.length - 1];
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** Commit the WHOLE planning corpus LOCALLY so every downstream consumer inherits it from git: the
+ *  serial sprint loop, a `--parallel` fan-out lane (each lane is a FRESH worktree checked out from
+ *  HEAD – it gets ONLY committed files), and a fresh clone. An uncommitted nfrs.md / design-guide /
+ *  feature-request is exactly why a lane's design drive aborts with `missing input "nfrs"`, so the
+ *  rule is: do NOT pass the plan without committing it. Stages EXPLICIT paths (never `git add -A`);
+ *  add + commit are tolerant (a no-op when clean). Push is the SERIAL path's separate concern (its
+ *  feature branches fork from origin/<parent>); a `--parallel` lane forks from LOCAL HEAD, so a local
+ *  commit is all it needs. ONE owner of WHAT-the-plan-is, called from every spot that passes planning. */
+async function commitPlanningCorpus(args: {
+  projectDir: string;
+  consortDir: string;
+  sprint?: string;
+  featureIds?: string[];
+}): Promise<void> {
+  const root = path.basename(args.consortDir);
+  const featureIds =
+    args.featureIds ?? (args.sprint ? backlogFeatureIds(readSprintBacklog(args.consortDir, args.sprint)) : []);
+  // Project-level planning artifacts a lane's design drive reads as inputs + the per-feature requests.
+  const rels = [
+    `${root}/product-overview.md`,
+    `${root}/nfrs.md`,
+    `${root}/design`,
+    `${root}/planning`,
+    `${root}/sprints`,
+    `${root}/intake/answers.md`,
+    ...featureIds.flatMap((id) => [`${root}/features/${id}/feature-request.md`, `${root}/features/${id}/nfrs.md`]),
+    // The design system the UX designer's establish realized INTO the client (theme.css, global.css,
+    // brand icon, favicon, navbar). Uncommitted, it dirties the tree and the first feature's claim
+    // refuses to fork from the parent tier.
+    ...DESIGN_SYSTEM_CLIENT_PATHS,
+  ];
+  // Stage only paths that exist (an optional per-feature nfrs.md override, a backend-only project's
+  // client/), so the commit never spews `fatal: pathspec` noise.
+  for (const rel of rels.filter((r) => fs.existsSync(path.join(args.projectDir, r)))) {
+    await spawnCmd("git", ["add", "--", rel], args.projectDir).catch(() => undefined);
+  }
+  await spawnCmd(
+    "git",
+    ["commit", "-m", "plan: commit planning corpus (product-overview, nfrs, design, backlog, feature-requests)"],
+    args.projectDir,
+  ).catch(() => undefined);
+}
+
+/** `consort-drive --parallel`: the fan-out COORDINATOR. Validates the parallel args, resolves the
+ *  phase (--only, else the whole flow = sprint) + cap (flag, else build.parallelFeatureLaneCap), and
+ *  delegates to runParallelFeatures (which spawns a per-lane `consort-drive --feature …` leaf). This
+ *  is the ONE door for parallel work; there is no separate binary. The coordinator does NOT claim the
+ *  single-drive mutex or drive a feature itself, so it branches BEFORE that machinery in main(). */
+async function runParallelCoordinator(args: ParsedArgs): Promise<number> {
+  const projectDir = args.projectDir ?? process.cwd();
+  if (!args.features) {
+    process.stderr.write("consort-drive --parallel requires --features <F2,F3,F4>.\n");
+    return 2;
+  }
+  const featureIds = args.features.split(",").map((f) => f.trim()).filter((f) => f.length > 0);
+  if (featureIds.length === 0) {
+    process.stderr.write("consort-drive --parallel: --features list is empty.\n");
+    return 2;
+  }
+  if (args.only && !["design", "build", "deploy"].includes(args.only)) {
+    process.stderr.write(`consort-drive --parallel: --only must be design|build|deploy (got "${args.only}").\n`);
+    return 2;
+  }
+  // --only names the phase; with none, each lane runs the whole flow (sprint).
+  const phase = args.only ?? "sprint";
+  if (!(PARALLEL_PHASES as readonly string[]).includes(phase)) {
+    process.stderr.write(`consort-drive --parallel: unsupported phase "${phase}".\n`);
+    return 2;
+  }
+  const cap = args.cap ?? resolveConsortSettings({ projectDir }).build.parallelFeatureLaneCap ?? 2;
+  if (cap < 1) {
+    process.stderr.write("consort-drive --parallel: --cap must be >= 1.\n");
+    return 2;
+  }
+  // design + a from-scratch sprint fork each NEW feature branch from a base ref (default: HEAD);
+  // harmless when the branch already exists (the lane is branch-existence-aware).
+  let baseRef = args.baseRef;
+  if ((phase === "design" || phase === "sprint") && !baseRef) {
+    // A design/sprint lane forks a FRESH worktree from HEAD: commit the planning corpus FIRST so each
+    // lane inherits nfrs.md/design/feature-requests rather than aborting on `missing input "nfrs"`.
+    await commitPlanningCorpus({ projectDir, consortDir: resolveConsortDir(projectDir), featureIds });
+    baseRef = execFileSync("git", ["rev-parse", "HEAD"], { cwd: projectDir }).toString().trim();
+  }
+  return runParallelFeatures({ projectDir, phase, featureIds, cap, baseRef });
+}
+
 async function main(): Promise<number> {
   // Label the substrate's Postgres connections this run opens as consort/<version> (see
   // exportConsortVersionEnv); child processes the drive spawns inherit it.
@@ -1250,6 +1644,15 @@ async function main(): Promise<number> {
   if (args.help) {
     process.stdout.write(help());
     return 0;
+  }
+  // --parallel (feature-list fan-out): this drive is the COORDINATOR (the one door for parallel work).
+  // Delegate and return BEFORE the single-drive mutex/claim below – it does not drive a feature itself;
+  // each lane spawns its own `consort-drive --feature …` leaf, which takes the mutex in its own worktree.
+  // `--sprint --parallel` is NOT handled here (it has no --features – the list comes from the committed
+  // backlog); it falls through to runSprintMode, which resolves the backlog then delegates to the SAME
+  // coordinator. So gate this on `!args.sprint`.
+  if (args.parallel && !args.sprint) {
+    return runParallelCoordinator(args);
   }
   // --stop: halt the running drive + its whole tree (reads the pid the DRIVE
   // recorded for itself, so a launcher pid is never mistaken for the
@@ -1533,14 +1936,35 @@ async function main(): Promise<number> {
       );
       return 2;
     }
-    try {
-      await spawnCmd("git", ["checkout", claimedBranch], cfg.projectDir);
-    } catch (err) {
+    // A MERGED feature's paired branch is RELEASED by the merge, so a lane resumed after its merge
+    // (only the post-merge wrap-up left) skips the checkout + branch-DB prep (claimedBranchPrep).
+    const prep = claimedBranchPrep(scm?.state);
+    const promotionMerged = !prep.dbPrep;
+    if (!prep.checkout) {
       process.stderr.write(
-        `consort-drive: could not check out the claimed paired branch "${claimedBranch}": ${err instanceof Error ? err.message : String(err)}.\n` +
-          `        The working tree may carry conflicting uncommitted changes; resolve them, then re-run.\n`,
+        `consort-drive: "${cfg.featureId}" is merged (paired branch "${claimedBranch}" released) – skipping the branch checkout + branch-DB prep; only the post-merge wrap-up remains.\n`,
       );
-      return 2;
+    } else {
+      try {
+        await spawnCmd("git", ["checkout", claimedBranch], cfg.projectDir);
+      } catch (err) {
+        process.stderr.write(
+          `consort-drive: could not check out the claimed paired branch "${claimedBranch}": ${err instanceof Error ? err.message : String(err)}.\n` +
+            `        Either the working tree carries conflicting uncommitted changes, or the post-checkout hook refused the\n` +
+            `        branch (its output above names which, e.g. "has no matching Lakebase pair"). Resolve that, then re-run.\n`,
+        );
+        return 2;
+      }
+      // Re-pair .env with the claimed branch in-process (the post-checkout hook's .env sync). The hook
+      // does not fire for a checkout of the branch already checked out, so a .env left on a deleted
+      // experiment branch (a spec-defect reopen in a lane) survived it, and the pre-build migrate below
+      // died "branch id not found" (Action Tracker F5/S4). Idempotent; warnings are non-fatal.
+      try {
+        const paired = await checkoutPaired({ cwd: cfg.projectDir, branch: claimedBranch });
+        if (paired.warnings.length > 0) process.stderr.write(`consort-drive: .env re-pair warnings: ${paired.warnings.join("; ")}\n`);
+      } catch (err) {
+        process.stderr.write(`consort-drive: .env re-pair for "${claimedBranch}" failed: ${err instanceof Error ? err.message : String(err)}\n`);
+      }
     }
     cfg.featureBranch = claimedBranch;
     // Step 0 (DB): heal an ORPHAN (off-tree) alembic stamp on the just-checked-out feature-branch DB ONCE,
@@ -1549,8 +1973,9 @@ async function main(): Promise<number> {
     // only heals that pass's child, not the parent), AND the post-merge `alembic current` gate – so the
     // halt resurfaces each resume. Healing it here, before any work, means no downstream path sees it.
     // Conditional (probes first; resets only a genuinely off-tree branch) + python-only; never throws into
-    // the drive. Branch DBs are disposable COW substrate, so the reset is safe.
-    try {
+    // the drive. Branch DBs are disposable COW substrate, so the reset is safe. Not for a merged
+    // feature: its branch DB was released with the merge (see promotionMerged above).
+    if (!promotionMerged) try {
       const heal = resyncOffTreeStampIfPresent(cfg.projectDir, defaultRunVerify);
       if (heal.probedOffTree) {
         process.stderr.write(
@@ -1565,6 +1990,40 @@ async function main(): Promise<number> {
       process.stderr.write(
         `consort-drive: feature-branch orphan-stamp heal skipped (${err instanceof Error ? err.message : String(err)}).\n`,
       );
+    }
+    // Step 0 (DB): PROVISION the paired branch – migrate it to head (the full chain) so every build /
+    // deploy role turn AND the driver's own pre-verify self-check sees a schema. The orphan-heal above
+    // only resets an OFF-TREE stamp; a freshly-cut branch that did not inherit the tier's schema is
+    // simply EMPTY (no `alembic_version` at all), and migration otherwise lands only later – in
+    // run-tests.sh and the gate-deploy pre-serve migrate – so a direct `uv run pytest` self-check in
+    // between hit "relation ... does not exist" and the driver hand-migrated (a provisioning deviation,
+    // and its manual run bypassed the capture harness). Forward-only + idempotent, so it composes with
+    // those later migrates (no-ops at head). Build/deploy only (skip design + plan, which author the
+    // migration / plan and run no DB tests). DSN-bound like the deploy pre-serve migrate so the resolver mints the
+    // branch credential (process.env alone is unreliable across features). Fails Step 0 LOUDLY rather
+    // than letting an unmigrated branch reach a role turn.
+    if (bound !== "design" && bound !== "plan") {
+      const resolved = resolveDeployTarget(cfg.projectDir, "local");
+      const migrateCmd = resolved.kind === "local" ? resolved.config.migrate : undefined;
+      const scm = readWorkflowState(cfg.projectDir);
+      const branchUid = scm?.lakebase_branch_uid;
+      const instance = readProjectInstance(cfg.projectDir);
+      // A MERGED feature's paired branch is RELEASED (deleted) by the merge, and completing its schema
+      // promotion is the merge's job (`lakebase-scm-merge --resume-migrate`), not a pre-build migrate's.
+      // Migrating it here hit "branch id not found" and refused, so a lane resumed after its merge (only
+      // its post-merge wrap-up left) could never finish. (promotionMerged: computed at the checkout above.)
+      if (migrateCmd && branchUid && instance && !promotionMerged) {
+        process.stderr.write(`consort-drive: migrating the paired "${cfg.featureId}" branch to head (build pre-step)...\n`);
+        const env: NodeJS.ProcessEnv = { ...process.env, LAKEBASE_PROJECT_ID: instance, LAKEBASE_BRANCH_ID: branchUid };
+        const mig = defaultRunVerify(migrateCmd, cfg.projectDir, env);
+        if (!mig.passed) {
+          process.stderr.write(
+            `consort-drive: pre-build migrate of the paired "${cfg.featureId}" branch FAILED (\`${migrateCmd}\`); ` +
+              `refusing to build/deploy an unmigrated branch. ${mig.output.split("\n").slice(-6).join(" ").slice(-500)}\n`,
+          );
+          return 2;
+        }
+      }
     }
   }
 
@@ -1646,7 +2105,8 @@ async function main(): Promise<number> {
         try {
           const committed = await commitExperimentCode(
             cfg.projectDir,
-            `design: capture ${cfg.featureId ?? "feature"} design corpus (design system + architecture)`,
+            `design: capture ${cfg.featureId ?? "feature"} design corpus`,
+            cfg.featureId ? { featureCorpus: cfg.featureId } : undefined,
           );
           if (committed) process.stderr.write(`[drive] committed the design corpus to the feature branch\n`);
         } catch (e) {

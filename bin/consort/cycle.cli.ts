@@ -12,6 +12,8 @@
 //
 // Exit: 0 ok; 2 bad args; 1 op failure (e.g. no open RED cycle to green).
 
+import { priorAcceptedStoryTests, deprecatePriorStoryTests } from "../../consort/smells/prior-story-deprecation.js";
+import { allowTestRepair, fixTouchesOnlyTests, pathsInFix } from "../../consort/smells/test-only-fix.js";
 import { join } from "path";
 import { resolveConsortDir, storyAcIds } from "../../consort/config/consort-paths.js";
 import {
@@ -255,10 +257,31 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       // driver-fixable and assess-green will escalate carrying the diagnosis.
       if (!a.ac) return usage("assess-regression: --ac is required.");
       if (!a.diagnosis) return usage("assess-regression: --diagnosis is required.");
+      // A repair whose fix edits only TEST files (the app is correct; the test carries the defect, e.g. a
+      // localized test-authoring smell): the Driver's REPAIR turn may edit only the tests on its allowlist,
+      // so put the named test files on it (superseded-tests.json, the same allowlist a mixed verdict uses).
+      // Without it the Driver refused the fix every round until the cap raised to the HIL.
+      if (!a.specDefect && a.fixDirective && fixTouchesOnlyTests(a.fixDirective)) {
+        allowTestRepair(consortDir, a.feature, a.story, a.ac, pathsInFix(a.fixDirective), a.fixDirective);
+        process.stdout.write(`cycle: the fix edits only test files; allowing the Driver's repair to edit exactly those\n`);
+      }
       // --spec-defect: the failing TEST/NFR is itself wrong (unrealistic/unsatisfiable/flaky), not the
       // code. Record it as a spec-defect (NOT a fixDirective) so the drive routes a raise-to-hil
       // recommending the design-lane reopen (--from <role>, default test-strategist), never a repair.
       if (a.specDefect) {
+        // Evolutionary design: when the wrong tests are OTHER, already-accepted stories', never unwind that
+        // work. Deprecate those tests in favour of this story (the green-superseded route retires them) and
+        // carry the finding forward; a defect in this story's own tests keeps the reopen route below.
+        const gf = readGreenFailure(consortDir, a.feature, a.story, a.ac);
+        const prior = priorAcceptedStoryTests(consortDir, a.feature, a.story, `${a.diagnosis}\n${gf?.failureOutput ?? ""}`);
+        if (prior) {
+          deprecatePriorStoryTests(consortDir, a.feature, a.story, a.ac, prior, a.diagnosis);
+          process.stdout.write(
+            `cycle: SPEC-DEFECT in accepted ${prior.stories.join(", ")} (${prior.itemIds.join(", ")}): deprecated in favour of ` +
+              `${a.story}, flagged superseded for ${a.ac}, finding carried forward (planning/carry-forward.md)\n`,
+          );
+          return 0;
+        }
         writeRegressionAssessment(consortDir, a.feature, a.story, a.ac, {
           diagnosis: a.diagnosis,
           specDefect: { ...(a.fromRole ? { fromRole: a.fromRole } : {}), reason: a.diagnosis },

@@ -16,7 +16,9 @@
 // create + head-collapse + per-story experiment effects all surface here, in
 // code, plus deterministic per-action logging via the loop's onAction hook.
 
+import { readIntegrationMarker } from "../../deploy/integrate-parent.js";
 import * as fs from "node:fs";
+import { readCiFailure, setCiFailureStatus } from "../../deploy/ci-failure.js";
 import { dirname, join } from "node:path";
 import { nextTransition, type WorkflowAction, type DriveState } from "./orchestrator-drive.js";
 import { manifestForAction, type StepManifestPostTurn } from "../steps/manifest.js";
@@ -36,6 +38,7 @@ import {
   featureProposalsMd, featureSpecJson, featureTestListJson, acsDir, planningEstimatesJson, cycleDir,
   featureDeployReverifyMarkerJson, testListPatchJson, storyResolved, cyclesRootDir,
   specReviseScopeJson,
+  featuresOwnedByOtherSprints,
 } from "../../config/consort-paths.js";
 import { kitRoot } from "../../config/kit-bin.js";
 import type { TurnKey } from "./turn-key.js";
@@ -58,6 +61,7 @@ import { deliveredFeatures } from "../status/feature-status.js";
 import { contextRubric, buildContextPack } from "../build/build-context.js";
 import { buildGreenFailureAdvisory, resolvePreparer } from "../build/preconditions.js";
 import { sanitizeBranchName } from "@databricks-solutions/lakebase-scm-utils/util";
+import { readWorkflowState, promotionSchemaPending } from "@databricks-solutions/lakebase-scm-utils/lakebase";
 
 export type DriveCommand =
   // resumeKey: when set, the runner resumes this role's Claude session across
@@ -362,13 +366,14 @@ const MIGRATION_REVERSIBILITY_CANON =
   " round-trip is UNSATISFIABLE no matter how the downgrade is written (the single most common cause of the" +
   " forward-only dead-lock). Name the test for BOTH directions (downgrade AND upgrade / a \"round-trip\"). The" +
   " ASSERTION depends on WHICH of two cases this is –" +
-  " decide by whether the invariant's `table` is one THIS feature's migration creates/alters, or a PRE-EXISTING one:" +
-  " (A) OWN-TABLE reversibility – the invariant's table IS created/altered by this migration (a `create_table` in" +
-  " db-design `schema_changes`, its `down_revision` is the base): the downgrade DROPS the table, so assert SCHEMA" +
+  " decide by whether the migration under test CREATES the invariant's `table`:" +
+  " (A) OWN-TABLE reversibility – the migration under test is the table's `create_table` (db-design" +
+  " `schema_changes`): the downgrade DROPS the table, so assert SCHEMA" +
   " RECREATION only (table + columns + constraints present again after `upgrade head`). Data-survival is" +
-  " UNSATISFIABLE here – do NOT assert surviving rows. (B) PRE-EXISTING-TABLE SURVIVAL – the invariant's table is" +
-  " NOT in this feature's `schema_changes` (an existing table from a prior feature that this feature's ADDITIVE" +
-  " migration must leave untouched; the PI8/PI9 class): `downgrade` to the ADDITIVE migration's `down_revision`" +
+  " UNSATISFIABLE here – do NOT assert surviving rows. (B) PRE-EXISTING-TABLE SURVIVAL – the migration under test" +
+  " is an ADDITIVE change (`alter_column`/`add_column`/`add_index`/`add_constraint`) to a table that already exists" +
+  " before it: a table from a prior feature (the PI8/PI9 class) OR one an EARLIER story of this feature created" +
+  " (S2 relaxing a column on S1's table). That migration must leave the rows untouched: `downgrade` to the ADDITIVE migration's `down_revision`" +
   " (the existing table + its rows are STILL present – that migration did not create them), SEED rows into the" +
   " existing table, `upgrade head` (apply the additive migration), assert the seeded rows are UNCHANGED, then" +
   " `downgrade` (reverse the additive migration) and assert they are STILL present. Data-survival IS the assertion" +
@@ -673,6 +678,9 @@ function consumeHandback(
 interface BuildLoopOpts {
   loop?: "ac" | "hybrid-a" | "story";
   cap?: number;
+  /** The sprint being planned (planning turns only), so the propose directive can name the features
+   *  OTHER sprints already own. */
+  sprint?: string;
 }
 
 function roleTask(
@@ -707,10 +715,16 @@ function roleTask(
  * increment deferred. Empty on the first sprint (nothing delivered), keeping that prompt
  * byte-identical. The DETERMINISTIC (capture/replay) propose path never runs this.
  */
-function deliveredFeaturesDirective(consortDir: string): string {
+function deliveredFeaturesDirective(consortDir: string, sprint?: string): string {
   const delivered = deliveredFeatures(consortDir);
-  if (delivered.length === 0) return "";
-  const list = delivered.map((f) => `${f.id} (${f.title})`).join("; ");
+  // ALSO every feature another sprint owns: a prior sprint's feature is never THIS sprint's candidate,
+  // whatever its story ledger reads. The ledger alone under-reported (a shipped feature's merged ledger
+  // can still show a story awaiting acceptance), so propose was told only F1 shipped and re-proposed
+  // F2–F4. Ownership is the same single source the planning state + backlog projection read.
+  const deliveredIds = new Set(delivered.map((f) => f.id));
+  const ownedElsewhere = sprint ? [...featuresOwnedByOtherSprints(consortDir, sprint)].filter((id) => !deliveredIds.has(id)).sort() : [];
+  if (delivered.length === 0 && ownedElsewhere.length === 0) return "";
+  const list = [...delivered.map((f) => `${f.id} (${f.title})`), ...ownedElsewhere].join("; ");
   return (
     ` Prior sprints have ALREADY DELIVERED: ${list}. These are SHIPPED — do NOT re-propose them or their` +
     ` foundational scope. Treat product-overview.md as STANDING intent, not a greenfield backlog: propose only the` +
@@ -773,7 +787,7 @@ function roleTaskBody(
         // Spec Author treat the file as descriptive, invent candidates in its
         // reply, write nothing, then on a re-dispatch claim it "already exists"
         // (the handoff guard then aborts on the empty artifact).
-        return `Propose the sprint's candidate features for planning. WRITE the proposal to ${root}/planning/feature-proposals.md – author it FRESH from ${root}/product-overview.md + ${root}/nfrs.md (do NOT assume one already exists), one candidate feature per section, so the Architect can size them and the Product Owner can commit the backlog.${deliveredFeaturesDirective(consortDir)}${uiTrack ? UI_TRACK_PROPOSE : ""}`;
+        return `Propose the sprint's candidate features for planning. WRITE the proposal to ${root}/planning/feature-proposals.md – author it FRESH from ${root}/product-overview.md + ${root}/nfrs.md (do NOT assume one already exists), one candidate feature per section, so the Architect can size them and the Product Owner can commit the backlog. If ${root}/intake/answers.md declares feature ids (e.g. a \`### F3-status\` heading), use exactly those ids for the matching candidates; otherwise choose the ids yourself. If ${root}/planning/carry-forward.md lists findings against accepted work, fold each into the candidate feature it belongs to, or propose a hardening feature that addresses them; never re-open the accepted features themselves.${deliveredFeaturesDirective(consortDir, build?.sprint)}${uiTrack ? UI_TRACK_PROPOSE : ""}`;
       case "estimate":
         return `Estimate each proposed candidate feature with a t-shirt size (XS/S/M/L/XL) and write planning/estimates.json, so the Product Owner can commit a backlog that fits sprint capacity.`;
       case "estimate-committed":
@@ -1293,8 +1307,17 @@ function roleTaskBody(
           ` --diagnosis "<the WHY: which behavior broke + the root cause>" [--fix "<what the Driver should change>"]` +
           ` --tdd-dir ${consortDir}\n` +
           `   Include --fix ONLY when the fix is clear + within the Driver's reach (e.g. a wrong default, a missing` +
-          ` filter, an off-by-one); OMIT --fix when it needs a human / a design or spec change (the orchestration` +
-          ` then escalates carrying your diagnosis).\n` +
+          ` filter, an off-by-one).\n` +
+          `(c) If the code is consistent with its design but a DESIGN ARTIFACT is wrong (the failing test is` +
+          ` unsatisfiable or flaky, or an architecture / schema / AC decision makes the behavior impossible, e.g. the` +
+          ` architecture declares tables "inherited, no migration" that the from-base verify DB never has), it is a` +
+          ` SPEC-DEFECT owned by that artifact's role. Record it with --spec-defect --from <role> (test-strategist for` +
+          ` the test list, architect-reviewer for architecture decisions, dba for the schema / migration plan,` +
+          ` spec-author for the ACs) and NO --fix; the orchestration reopens the story from that role:\n` +
+          `   ./scripts/lk consort-cycle assess-regression --feature ${featureId} --story ${s} --ac ${action.ac}` +
+          ` --spec-defect --from <role> --diagnosis "<which artifact is wrong + why>" --tdd-dir ${consortDir}\n` +
+          `   Leave out both --fix and --spec-defect ONLY when the fix needs a human (credentials, an external` +
+          ` system, a product decision no design role owns); the orchestration then escalates carrying your diagnosis.\n` +
           `CRITICAL – recording the verdict is the ONLY output of this turn. The orchestration reads your verdict` +
           ` from ${join(cycleDir(consortDir, featureId, s, action.ac ?? ""), "regression-assessment.json")} (the` +
           ` assess-regression command writes it). Writing green-failure.json or just explaining the fix in prose is` +
@@ -1324,6 +1347,27 @@ function roleTaskBody(
           // contract deliberately superseded, not broken software. Confirm each is
           // genuinely superseded + prescribe how to retarget/remove the stale ref.
           const dropped = marker.dropped_columns ?? [];
+          const tightened = marker.tightened_columns ?? [];
+          const behaviorAcs = marker.behavior_acs ?? [];
+          if (dropped.length === 0 && tightened.length === 0 && behaviorAcs.length > 0) {
+            return supersessionByBehaviorAssessPrompt({
+              storyId: s,
+              behaviorAcs,
+              failing,
+              failureOutput: marker.failure_output,
+              scopeFile: `${root}/features/${featureId}/stories/${s}/deploy-verify-scope.json`,
+            });
+          }
+          if (tightened.length > 0) {
+            return supersessionByTighteningAssessPrompt({
+              scope: `story ${s}`,
+              tightened,
+              failing,
+              failureOutput: marker.failure_output,
+              scopeFile: `${root}/features/${featureId}/stories/${s}/deploy-verify-scope.json`,
+              storyId: s,
+            });
+          }
           return (
             `ASSESS a failed full-feature DEPLOY-VERIFY for story ${s}. The story's own tests are green, but the` +
             ` full-feature verify FAILED on the tests below, which reference a column this feature's CONTRACT` +
@@ -1373,6 +1417,33 @@ function roleTaskBody(
             ` {"version":1,"story_id":"${s}","directives":[{"node_id":"<path::test>","directive":"<the narrow fix>"}]}` +
             ` – one entry per test you confirm. If (rarely) a failure is a GENUINE regression, OMIT it (write no file,` +
             ` or an empty directives array); the orchestration then raises it to a human. Write ONLY that file.`
+          );
+        }
+        if (marker?.kind === "dependence") {
+          // Story-level deploy-verify self-heal ASSESS (DEPENDENCE variant, the inverse of contamination):
+          // the FEATURE-SCOPED story deploy (only this feature's test files, clean baseline) FAILED, but the
+          // SAME verify re-run UNSCOPED (every feature's tests) PASSED. A test in scope relies on rows another
+          // test created instead of seeding its own. Confirm each + prescribe how it seeds and owns its state.
+          return (
+            `ASSESS a failed STORY DEPLOY-VERIFY for story ${s}. The deploy ran only this feature's test files on a` +
+            ` clean baseline, and the tests below FAILED there. The orchestration then re-ran the SAME verify` +
+            ` UNSCOPED (every feature's tests, in suite order) and it PASSED. So these tests depend on rows that` +
+            ` OTHER tests created (e.g. "find a meeting with actions" picking up another test's data) instead of` +
+            ` creating their own: a test-owns-state defect in the TEST, not broken software.\n` +
+            `Failing tests:\n${failing.map((n) => `  ${n}`).join("\n")}\n\n` +
+            (marker.failure_output
+              ? `OBSERVED failure output (the scoped deploy-verify run) – confirm the dependence shape against THIS` +
+                ` (an empty result / "not found" where the test expected pre-existing rows, not a wrong value):\n` +
+                `\`\`\`\n${marker.failure_output}\n\`\`\`\n\n`
+              : "") +
+            `For EACH test, prescribe HOW it creates and owns the state it needs: seed its own rows in its own` +
+            ` setup through the served app's /api (end-to-end and component tests) or the test's fixtures (backend` +
+            ` tests), with per-run-unique keys, then assert against exactly those rows. Never select "any existing"` +
+            ` row. Keep the test's intent; do NOT weaken its assertions.\n` +
+            `Write your directives to ${root}/features/${featureId}/stories/${s}/deploy-verify-scope.json as` +
+            ` {"version":1,"story_id":"${s}","directives":[{"node_id":"<test file::test name>","directive":"<how it seeds its own state>"}]}` +
+            ` – one entry per test you confirm. If (rarely) a failure is a GENUINE regression, OMIT it (write no` +
+            ` file, or an empty directives array); the orchestration then raises it to a human. Write ONLY that file.`
           );
         }
         return (
@@ -1467,6 +1538,39 @@ function roleTaskBody(
         const scope = readDeployVerifyScope(consortDir, featureId, s);
         const directives = scope?.directives ?? [];
         const deployMarker = readDeployVerifyAssessMarker(consortDir, featureId, s);
+        if (
+          deployMarker?.kind === "supersession" &&
+          (deployMarker.dropped_columns ?? []).length === 0 &&
+          (deployMarker.tightened_columns ?? []).length === 0 &&
+          (deployMarker.behavior_acs ?? []).length > 0
+        ) {
+          // BEHAVIOR supersession: this story's ACs redefined what an older story's test pinned. Update
+          // ONLY the superseded assertion to the newer contract, per the Navigator's AC-cited directive.
+          return (
+            `REFACTOR the SUPERSEDED tests the Navigator flagged for story ${s}. Each FAILED the full-feature` +
+            ` deploy-verify because it pins behavior that story ${s}'s acceptance criteria REDEFINED (the directive` +
+            ` names the AC). Refactor EACH per its directive: bring ONLY the superseded assertion in line with the` +
+            ` newer AC's behavior, keeping every other assertion in the test as it is. Do NOT delete the test, do` +
+            ` NOT loosen an assertion beyond what the newer AC states, and do NOT change product code.\n` +
+            directives.map((d) => `  ${d.node_id}\n    -> ${d.directive}`).join("\n") +
+            `\nEdit ONLY those test files. The orchestrator re-deploys + re-verifies after your turn.`
+          );
+        }
+        if (deployMarker?.kind === "supersession" && (deployMarker.tightened_columns ?? []).length > 0) {
+          // TIGHTENING supersession: an earlier test's fixture writes rows without a value for a column a
+          // later migration made NOT NULL / put under an FK. The fix SUPPLIES that value in the fixture.
+          const tightened = deployMarker.tightened_columns ?? [];
+          return (
+            `REFACTOR the SUPERSEDED tests the Navigator flagged for story ${s}. Each FAILED the full-feature` +
+            ` deploy-verify because its fixture writes rows WITHOUT a value for a column a later migration made` +
+            ` REQUIRED (${tightened.join(", ")}: NOT NULL or a new foreign key). Refactor EACH per its directive:` +
+            ` SUPPLY a valid value for the now-required column in the fixture/seed (e.g. reference an existing row` +
+            ` for a foreign key), through the same path the test already writes by. Do NOT weaken or delete any` +
+            ` assertion, do NOT relax the constraint, and do NOT change product code or migrations.\n` +
+            directives.map((d) => `  ${d.node_id}\n    -> ${d.directive}`).join("\n") +
+            `\nEdit ONLY those test files. The orchestrator re-deploys + re-verifies after your turn.`
+          );
+        }
         if (deployMarker?.kind === "supersession") {
           const dropped = deployMarker.dropped_columns ?? [];
           return (
@@ -1493,6 +1597,19 @@ function roleTaskBody(
             ` the test's real intent and WITHOUT touching product code.\n` +
             directives.map((d) => `  ${d.node_id}\n    -> ${d.directive}`).join("\n") +
             (fixes.length ? `\nSmell reference:\n` + fixes.map((f) => `  ${f.node_id}: ${f.smell}`).join("\n") : "") +
+            `\nEdit ONLY those test files. The orchestrator re-deploys + re-verifies after your turn.`
+          );
+        }
+        if (deployMarker?.kind === "dependence") {
+          // DEPENDENCE: the test relied on rows other tests created. The fix makes it SEED + OWN its state.
+          return (
+            `REFACTOR the tests the Navigator flagged for story ${s} so each SEEDS and OWNS the state it needs.` +
+            ` Each FAILED the feature-scoped story deploy-verify (clean baseline) but PASSED unscoped, because it` +
+            ` relied on rows other tests created. Apply EACH directive: create the test's own rows in its setup` +
+            ` (through the served app's /api for end-to-end and component tests, or the test's fixtures for` +
+            ` backend tests) with per-run-unique keys, and assert against exactly those rows. Do NOT weaken any` +
+            ` assertion and do NOT change product code.\n` +
+            directives.map((d) => `  ${d.node_id}\n    -> ${d.directive}`).join("\n") +
             `\nEdit ONLY those test files. The orchestrator re-deploys + re-verifies after your turn.`
           );
         }
@@ -1616,6 +1733,7 @@ const TEST_LIST_BIN = "consort-test-list";
 // scaffold-template theme.css and forces a driver CSS refactor downstream.
 const APPLY_DESIGN_THEME_BIN = "consort-apply-design-theme";
 const DEPLOY_BIN = "consort-deploy";
+const INTEGRATE_BIN = "consort-integrate";
 const GATE_CONFORMANCE_BIN = "consort-gate-conformance";
 const CANON_NOTES_BIN = "consort-canon-notes";
 const IA_NOTES_BIN = "consort-ia-notes";
@@ -1623,7 +1741,8 @@ const IA_NOTES_BIN = "consort-ia-notes";
 // advance the SCM ladder in .lakebase/workflow-state.json, so they take
 // --project-dir (the project root), NOT --feature/--tdd-dir.
 const SCM_PREPARE_PR_BIN = "lakebase-scm-prepare-pr";
-const SCM_WAIT_CI_BIN = "lakebase-scm-wait-ci";
+// CI gate: wraps lakebase-scm-wait-ci and routes a first CI failure into the local full re-verify + self-heal.
+const CI_GATE_BIN = "consort-ci-gate";
 const SCM_MERGE_BIN = "lakebase-scm-merge";
 const MIGRATION_HISTORY_CLEAN_BIN = "consort-migration-history-clean";
 const UX_CLEAN_BIN = "consort-ux-clean";
@@ -1711,7 +1830,7 @@ export function buildTaskBody(
   if (override !== undefined) return override;
   const storyLoop: "ac" | "hybrid-a" | "story" | undefined =
     "story" in action ? effectiveLoopForStory(cfg.loopGranularity ?? "story", action.story, cfg.batchContractStories) : cfg.loopGranularity;
-  return roleTaskBody(action, cfg.featureId, cfg.uiTrack ?? true, cfg.consortDir, { loop: storyLoop, cap: cfg.batchCap }, omit);
+  return roleTaskBody(action, cfg.featureId, cfg.uiTrack ?? true, cfg.consortDir, { loop: storyLoop, cap: cfg.batchCap, sprint: cfg.sprintName }, omit);
 }
 
 /**
@@ -2083,6 +2202,91 @@ function deployGateCmds(f: string, cfg: DriveEffectsConfig, deployTarget: string
   ];
 }
 
+/** The integration (rebase-and-revise) variant of the feature-level deploy-verify heal: the feature was
+ *  just rebased onto a parent that moved on, so this full suite is the first run of its code together
+ *  with the features merged since it forked. Navigator classifies each failure + plans the fix; Driver
+ *  applies it (product code allowed: both features must work together). */
+/** The FEATURE-ship deploy-verify heal for a TEST-DESIGN failure (marker kind "test-design"): a genuine
+ *  failure in a test this feature authored, which none of the other routes explain. The Navigator assess
+ *  adjudicates each test (re-author only where the app is correct); the Driver re-authors those tests. */
+function testDesignDeployHealTask(
+  mode: "assess-deploy" | "refactor-deploy",
+  featureId: string,
+  root: string,
+  marker: { failing_node_ids?: string[]; failure_output?: string },
+  directives: { node_id: string; directive: string }[],
+): string {
+  if (mode === "assess-deploy") {
+    return (
+      `ASSESS a failed full-feature DEPLOY-VERIFY for the FEATURE SHIP of ${featureId}. Every story is accepted, and` +
+      ` the merged-increment verify against the running app FAILED in tests this feature authored. No other route` +
+      ` explains it: the tests also fail on their own, and nothing was dropped, tightened, or integrated.\n` +
+      `Failing tests:\n${(marker.failing_node_ids ?? []).map((n) => `  ${n}`).join("\n")}\n\n` +
+      (marker.failure_output ? `OBSERVED failure output:\n\`\`\`\n${marker.failure_output}\n\`\`\`\n\n` : "") +
+      `Decide for EACH test whether the APP is wrong or the TEST is. The test is wrong when it cannot own its state` +
+      ` or rests on a false premise, e.g. an end-to-end test that locates "imported" or seeded rows the verify` +
+      ` database never holds (it is built from migrations), or one that expects data no API in this feature can` +
+      ` create. For each such test, prescribe the re-author: create the rows it asserts through the served app's` +
+      ` /api with a per-run-unique key; where the feature has no create endpoint for that data, move the populated` +
+      ` assertion into a component test (rows supplied as props) or an API/pytest test that seeds its own rows, and` +
+      ` keep the end-to-end test to what the app can create. Keep each test's intent and AC coverage.\n` +
+      `Write your directives to ${root}/features/${featureId}/deploy-verify-scope.json as` +
+      ` {"version":1,"directives":[{"node_id":"<test file::test name>","directive":"<the re-author>"}]} – one entry per` +
+      ` test you judge WRONG. A failure where the APP is wrong is a GENUINE regression: OMIT it (write no file, or an` +
+      ` empty directives array); the orchestration then raises it to a human. Write ONLY that file.`
+    );
+  }
+  return (
+    `RE-AUTHOR the tests the Navigator judged wrong for the FEATURE SHIP of ${featureId}, per each directive. Each` +
+    ` failed the feature deploy-verify on a correct app because it could not own its state or rested on a false` +
+    ` premise. Keep each test's intent and the AC it covers; do NOT change product code:\n` +
+    directives.map((d) => `  ${d.node_id}\n    -> ${d.directive}`).join("\n") +
+    `\nEdit ONLY test files. The orchestrator re-deploys + re-verifies the whole feature after your turn.`
+  );
+}
+
+function integrationDeployHealTask(
+  mode: "assess-deploy" | "refactor-deploy",
+  featureId: string,
+  root: string,
+  marker: { failing_node_ids?: string[]; failure_output?: string },
+  directives: { node_id: string; directive: string }[],
+  parent: string,
+): string {
+  if (mode === "assess-deploy") {
+    return (
+      `INTEGRATION ASSESS for ${featureId}. ${featureId} was just rebased onto origin/${parent}, which gained other` +
+      ` features' work while ${featureId} was built. Its feature deploy ran the FULL suite on the integrated code and` +
+      ` the tests below FAILED. Every one of them passed before the rebase, in its own feature's runs, so this is an` +
+      ` INTEGRATION break between ${featureId} and what ${parent} now contains, not a regression of either alone.\n` +
+      `Failing tests:\n${(marker.failing_node_ids ?? []).map((n) => `  ${n}`).join("\n")}\n\n` +
+      (marker.failure_output ? `OBSERVED failure output:\n\`\`\`\n${marker.failure_output}\n\`\`\`\n\n` : "") +
+      `For EACH failing test decide which it is, from the output and the code (\`git log origin/${parent} -10\`,` +
+      ` \`git show <commit>\` for what the other features changed):\n` +
+      `  (a) TEST-DATA COLLISION: the test reads or counts rows another feature's tests also create or change` +
+      ` (a shared roster, an unscoped list, a fixed name). The fix is in the TEST: seed its own rows with` +
+      ` per-run-unique values and assert only on those.\n` +
+      `  (b) BEHAVIOR CONFLICT: the two features' code disagrees (one changed a component, API or query the other` +
+      ` relies on). The fix is in the CODE (or the test, when one feature's accepted criteria redefine the behavior):` +
+      ` reconcile them so BOTH features' acceptance criteria hold.\n` +
+      `Write ${root}/features/${featureId}/deploy-verify-scope.json as` +
+      ` {"version":1,"directives":[{"node_id":"<test>","directive":"(a) or (b): <the concrete fix, files to change>"}]},` +
+      ` one entry per failing test. If a failure needs a product decision the specs do not settle, OMIT it; the` +
+      ` orchestration then raises it to a human. Write ONLY that file.`
+    );
+  }
+  return (
+    `INTEGRATION REVISE for ${featureId}: after rebasing onto origin/${parent}, the full suite failed on the tests` +
+    ` below, and the Navigator classified each as a test-data collision (fix the test: seed and assert on its own` +
+    ` rows) or a behavior conflict between the features (reconcile the code so both features' acceptance criteria` +
+    ` hold). Apply EACH directive. You MAY change product code and tests; change only what the directives call for,` +
+    ` and keep every other assertion as it is.\n` +
+    directives.map((d) => `  ${d.node_id}\n    -> ${d.directive}`).join("\n") +
+    `\nRun the affected tests (run-tests.sh with those files) before you finish. The orchestrator then re-deploys and` +
+    ` re-runs the full suite on the integrated feature.`
+  );
+}
+
 export function commandsForAction(action: WorkflowAction, cfg: DriveEffectsConfig): DriveCommand[] {
   const f = cfg.featureId;
   const tdd = ["--feature", f, "--tdd-dir", cfg.consortDir];
@@ -2228,7 +2432,11 @@ export function commandsForAction(action: WorkflowAction, cfg: DriveEffectsConfi
         model: cfg.modelForRole(action.role),
         ...(cfg.fallbackModelForRole?.(action.role) ? { fallbackModel: cfg.fallbackModelForRole(action.role)! } : {}),
         task:
-          (action.mode === "assess-deploy"
+          (marker?.kind === "test-design"
+            ? testDesignDeployHealTask(action.mode, featureId, root, marker, readDeployVerifyScope(consortDir, featureId)?.directives ?? [])
+            : marker?.kind === "integration"
+            ? integrationDeployHealTask(action.mode, featureId, root, marker, readDeployVerifyScope(consortDir, featureId)?.directives ?? [], readIntegrationMarker(consortDir, featureId)?.parent ?? cfg.parentBranch ?? "the parent tier")
+            : action.mode === "assess-deploy"
             ? `ASSESS a failed full-feature DEPLOY-VERIFY for the FEATURE SHIP of ${featureId} (all stories are` +
               ` accepted; this is the merged-increment verify against the running app, no single story). A` +
               ` deterministic classifier RE-RAN each failing test in ISOLATION (a fresh clean DB) and they ALL` +
@@ -2259,6 +2467,71 @@ export function commandsForAction(action: WorkflowAction, cfg: DriveEffectsConfi
       return [
         claude,
         { kind: "cli", bin: CYCLE_BIN, args: [finalizeVerb, "--feature", f, "--tdd-dir", cfg.consortDir] },
+        { kind: "cli", bin: LOG_BIN, args: ["--reconcile", ...tdd] },
+      ];
+    }
+
+    case "integrate-parent":
+      // REBASE-AND-REVISE, deterministic: squash-rebase the completed feature onto its parent tier,
+      // re-point its unshipped migrations onto the parent's head, re-fork its Lakebase branch from the
+      // parent. Real conflicts are recorded (integration.json) and route the assess-rebase turn next.
+      return [
+        { kind: "cli", bin: INTEGRATE_BIN, args: ["--feature", f, "--project-dir", cfg.projectDir, "--tdd-dir", cfg.consortDir] },
+        { kind: "cli", bin: LOG_BIN, args: ["--reconcile", ...tdd] },
+      ];
+
+    case "integration-heal": {
+      const marker = readIntegrationMarker(cfg.consortDir, f);
+      const root = artifactRoot(cfg.consortDir);
+      const conflicts = marker?.conflicts ?? [];
+      const parent = marker?.parent ?? cfg.parentBranch ?? "the parent tier";
+      const task =
+        action.mode === "assess-rebase"
+          ? `REBASE ASSESS for the completed feature ${f}. Every story of ${f} is built and accepted. While it was` +
+            ` built, ${parent} moved on (other features merged into it), so the orchestration REBASED ${f} onto` +
+            ` origin/${parent}: the feature's whole change was re-applied on top of ${parent} as ONE commit. Consort's own` +
+            ` run files were resolved by rule. These files have REAL conflicts, and their conflict markers are in the` +
+            ` working tree now:\n${conflicts.map((c) => `  ${c}`).join("\n")}\n\n` +
+            `Your job is the ANALYSIS, not the edit. For EACH conflicted file:\n` +
+            `  1. Read both sides: \`git diff\` shows the markers; \`git log origin/${parent} -5\` and` +
+            ` \`git show <commit> -- <file>\` show what ${parent} changed and why; the feature's own intent is in` +
+            ` ${root}/features/${f}/feature-spec.md and its stories' acceptance criteria.\n` +
+            `  2. Decide what the reconciled file must do so BOTH sides keep working: the behavior ${parent} now has` +
+            ` (another feature's accepted work) AND ${f}'s acceptance criteria. Neither side is dropped unless one` +
+            ` genuinely replaces the other; say which, and why, when that is the case.\n` +
+            `  3. A conflict in a migration file is resolved by keeping BOTH migrations as separate files (the` +
+            ` orchestration re-points ${f}'s migrations onto ${parent}'s head after the rebase); never merge two` +
+            ` migrations into one.\n` +
+            `Write the plan to ${root}/features/${f}/integration-directives.json as` +
+            ` {"version":1,"directives":[{"file":"<path>","directive":"<exactly how to reconcile it>"}]} with one entry` +
+            ` per conflicted file. A directive names the concrete edit (which hunks to keep, how to combine them, which` +
+            ` call sites or tests change with it). If a conflict needs a product decision you cannot make from the` +
+            ` specs, OMIT that file; the orchestration then raises the rebase to a human. Write ONLY that file.`
+          : `REBASE REVISE for the completed feature ${f}: ${f} was rebased onto origin/${parent} and the files below` +
+            ` have conflict markers in the working tree. The Navigator planned each resolution. Apply EACH directive:` +
+            ` edit the file so it does what the directive says, remove every conflict marker, and \`git add\` the file.` +
+            ` You MAY change product code and tests here, because both features' code must work together, but` +
+            ` change only what the directives call for.\n` +
+            (marker?.directives ?? []).map((d) => `  ${d.file}\n    -> ${d.directive}`).join("\n") +
+            `\nThen run the tests of the code you touched (the project's run-tests.sh with those test files) and fix` +
+            ` what you broke. Do NOT commit, do NOT run git merge, rebase, reset or checkout: the orchestration finishes` +
+            ` the rebase (it re-points ${f}'s migrations, commits, re-forks the database branch) and then runs the` +
+            ` feature deploy, the full suite on the integrated code.`;
+      const claude: DriveCommand = {
+        kind: "claude",
+        role: action.role,
+        model: cfg.modelForRole(action.role),
+        ...(cfg.fallbackModelForRole?.(action.role) ? { fallbackModel: cfg.fallbackModelForRole(action.role)! } : {}),
+        task: task + AGENT_TERSE_SUFFIX,
+        replay: { buildMode: action.mode },
+      };
+      return [
+        claude,
+        {
+          kind: "cli",
+          bin: INTEGRATE_BIN,
+          args: ["--feature", f, action.mode === "assess-rebase" ? "--mark-assessed" : "--mark-revised", "--project-dir", cfg.projectDir, "--tdd-dir", cfg.consortDir],
+        },
         { kind: "cli", bin: LOG_BIN, args: ["--reconcile", ...tdd] },
       ];
     }
@@ -2303,7 +2576,42 @@ export function commandsForAction(action: WorkflowAction, cfg: DriveEffectsConfi
       ];
 
     case "dispatch":
-      return [{ kind: "cli", bin: PIPELINE_BIN, args: ["dispatch", ...tdd] }];
+      // Dispatch the story nextTransition CHOSE (--story), not the approval-ordered queue head.
+      return [{ kind: "cli", bin: PIPELINE_BIN, args: ["dispatch", "--story", action.story, ...tdd] }];
+
+    case "reopen-spec-defect":
+      // SPEC-DEFECT go-back, deterministic: commit the experiment's pending code, check out the
+      // feature branch, tear the experiment down, and reopen the story from the design role the
+      // Navigator named (its on-disk remedy is the re-author brief). The design tail then re-runs,
+      // re-gates, and the build re-cuts a fresh experiment.
+      return [
+        {
+          kind: "cli",
+          bin: EXPERIMENT_BIN,
+          args: [
+            "reopen",
+            "--feature",
+            f,
+            "--story",
+            action.story,
+            "--slug",
+            EXPERIMENT_SLUG,
+            "--instance",
+            cfg.instance ?? "",
+            "--feature-branch",
+            cfg.featureBranch ?? "",
+            "--from",
+            action.fromRole,
+            "--reason",
+            action.reason,
+            "--project-dir",
+            cfg.projectDir,
+            "--tdd-dir",
+            cfg.consortDir,
+          ],
+        },
+        { kind: "cli", bin: LOG_BIN, args: ["--reconcile", ...tdd] },
+      ];
 
     case "cut-experiment":
       // `cut` requires the full set: feature + story + slug + instance, plus the
@@ -2536,15 +2844,38 @@ export function commandsForAction(action: WorkflowAction, cfg: DriveEffectsConfi
       // catch; this guards everything that bypasses it (hand edits, pre-gate state).
       // A non-zero exit halts the drive HERE, before the PR is pushed, with the
       // gate's revert + flag-premise remediation as the failure output.
+      // The durable ledger is the exception: the LAST story's acceptance lands in the TRACKED
+      // features/<F>/pipeline.json after its accept commit, so commit the tracked drive state first
+      // (commit-ledger stages tracked files only; the ephemeral corpus stays out) or the merged
+      // ledger shows that story unaccepted.
       return [
         { kind: "cli", bin: MIGRATION_HISTORY_CLEAN_BIN, args: ["--project-dir", cfg.projectDir] },
+        { kind: "cli", bin: PIPELINE_BIN, args: ["commit-ledger", "--project-dir", cfg.projectDir, ...tdd] },
         { kind: "cli", bin: SCM_PREPARE_PR_BIN, args: ["--project-dir", cfg.projectDir, "--force"] },
       ];
 
     case "wait-ci":
-      // PR review step 2: wait for the PR's regression gate to go green (the
-      // pr.yml ci-pr-branch check; SCM pr-ready -> ci-green).
-      return [{ kind: "cli", bin: SCM_WAIT_CI_BIN, args: ["--project-dir", cfg.projectDir] }];
+      // PR review step 2: wait for the PR's regression gate to go green (the pr.yml ci-pr-branch check;
+      // SCM pr-ready -> ci-green). CI is the ONE full cross-feature regression gate: a FIRST failure is
+      // recorded (ci-failure.json) and routed to the local full re-verify + self-heal, not the HIL.
+      return [{ kind: "cli", bin: CI_GATE_BIN, args: ["wait", "--project-dir", cfg.projectDir, ...tdd] }];
+
+    case "ci-failure-reverify": {
+      // Reproduce the failed CI run with the FULL suite locally (the deploy reads ci-failure.json and drops
+      // its feature scope), so the deploy-verify self-heal routes classify it. Advance the marker FIRST: its
+      // status bounds this to one reproduction plus one re-verify after the heal.
+      const status = readCiFailure(cfg.consortDir, f)?.status;
+      setCiFailureStatus(cfg.consortDir, f, status === "reverify" ? "verified" : "redeployed");
+      return deployGateCmds(f, cfg, deployTarget);
+    }
+
+    case "ci-repush":
+      // The repair passed the full suite locally: commit it (tracked files only) and push it, then the
+      // derivation waits on CI again. A second CI failure raises to the HIL (the gate's one-shot bound).
+      return [
+        { kind: "cli", bin: PIPELINE_BIN, args: ["commit-ledger", "--project-dir", cfg.projectDir, ...tdd] },
+        { kind: "cli", bin: CI_GATE_BIN, args: ["repush", "--project-dir", cfg.projectDir, ...tdd] },
+      ];
 
     case "approve-promote-gate": {
       // The HITL `promote` gate: the human/PO accepts promoting the feature to its
@@ -2577,6 +2908,14 @@ export function commandsForAction(action: WorkflowAction, cfg: DriveEffectsConfi
       // 30-minute hang that fails the whole drive (a migrate run that COMPLETES
       // with failure is still fatal). Budget shortened to 10 min for the same
       // reason, the drive reaches `done` and the migrate confirms async.
+      //
+      // HALF-DONE promotion (git merged, parent schema never confirmed – a failed or timed-out downstream
+      // migrate): the git merge must NOT re-run (scm-merge refuses a `merged` state); RESUME the schema
+      // migration instead, which applies + verifies the parent tier and records migrate_completed_at. Only
+      // then does the probe read `merged` and the feature reach `done`.
+      if (mergeSchemaPending(cfg.projectDir)) {
+        return [{ kind: "cli", bin: SCM_MERGE_BIN, args: ["--project-dir", cfg.projectDir, "--resume-migrate"] }];
+      }
       return [
         {
           kind: "cli",
@@ -2614,29 +2953,49 @@ export function commandsForAction(action: WorkflowAction, cfg: DriveEffectsConfi
         // the deterministic guarantee.)
         ...(cfg.parentBranch
           ? [
-              { kind: "cli" as const, bin: "git", args: ["checkout", "-f", cfg.parentBranch] },
-              // Fast-forward the just-checked-out parent to origin/<parent>. The PR
-              // merged SERVER-SIDE (squash) into origin/<parent>, so the LOCAL <parent>
-              // ref is still at its pre-merge commit and the force checkout above lands
-              // on that STALE commit. scm-merge attempts this fast-forward too, but its
-              // non-force `git checkout <parent>` ABORTS on the same dirty per-run
-              // .consort/.lakebase metadata that skips its branch delete (above), so the
-              // ff never runs and local <parent> is left BEHIND the merge — missing the
-              // feature's own files (incl. its migration), a confusing "did it ship?"
-              // false alarm, and the next sprint plans on stale code. Complete it
-              // deterministically here, best-effort: the merge already landed remotely,
-              // so a divergent local parent or an offline fetch is a no-op warning, not
-              // a failure (ff-only never rewrites; `|| true` keeps the terminal step
-              // green). Mirrors the force-checkout + branch-delete compensation above.
-              {
-                kind: "cli" as const,
-                bin: "sh",
-                args: [
-                  "-c",
-                  `git fetch origin ${shellQuote(cfg.parentBranch)} && ` +
-                    `git merge --ff-only ${shellQuote("origin/" + cfg.parentBranch)} 2>/dev/null || true`,
-                ],
-              },
+              // In a parallel LANE (a linked git worktree) the parent tier is CHECKED OUT by the main
+              // worktree, and git refuses to check out one branch in two worktrees ("'staging' is already
+              // used by worktree at …", exit 128), so a lane that fully shipped (merged + schema confirmed)
+              // was reported FAILED. There the lane DETACHES to the freshly fetched origin/<parent> instead,
+              // which also frees the feature branch for the delete below; landing the main worktree's named
+              // parent is the main worktree's job. The main (non-lane) worktree keeps the named checkout + ff.
+              ...(isLinkedWorktree(cfg.projectDir)
+                ? [
+                    {
+                      kind: "cli" as const,
+                      bin: "sh",
+                      args: [
+                        "-c",
+                        `git fetch origin ${shellQuote(cfg.parentBranch)} && ` +
+                          `git checkout -f --detach ${shellQuote("origin/" + cfg.parentBranch)}`,
+                      ],
+                    },
+                  ]
+                : [
+                  { kind: "cli" as const, bin: "git", args: ["checkout", "-f", cfg.parentBranch] },
+                  // Fast-forward the just-checked-out parent to origin/<parent>. The PR
+                  // merged SERVER-SIDE (squash) into origin/<parent>, so the LOCAL <parent>
+                  // ref is still at its pre-merge commit and the force checkout above lands
+                  // on that STALE commit. scm-merge attempts this fast-forward too, but its
+                  // non-force `git checkout <parent>` ABORTS on the same dirty per-run
+                  // .consort/.lakebase metadata that skips its branch delete (above), so the
+                  // ff never runs and local <parent> is left BEHIND the merge – missing the
+                  // feature's own files (incl. its migration), a confusing "did it ship?"
+                  // false alarm, and the next sprint plans on stale code. Complete it
+                  // deterministically here, best-effort: the merge already landed remotely,
+                  // so a divergent local parent or an offline fetch is a no-op warning, not
+                  // a failure (ff-only never rewrites; `|| true` keeps the terminal step
+                  // green). Mirrors the force-checkout + branch-delete compensation above.
+                  {
+                    kind: "cli" as const,
+                    bin: "sh",
+                    args: [
+                      "-c",
+                      `git fetch origin ${shellQuote(cfg.parentBranch)} && ` +
+                        `git merge --ff-only ${shellQuote("origin/" + cfg.parentBranch)} 2>/dev/null || true`,
+                    ],
+                  },
+                  ]),
               // Delete the merged local feature branch so the process never leaves
               // us on (or able to fall back to) a branch that should have been
               // removed. Guarded to the feature branch, and only when it differs
@@ -2944,4 +3303,98 @@ export function buildDriveEffects(cfg: DriveEffectsConfig): DriveEffects {
       }
     },
   };
+}
+
+/** The Navigator ASSESS-DEPLOY directive for SUPERSESSION BY TIGHTENING: the full-feature deploy-verify
+ *  failed because earlier tests' fixtures write rows without a value for a column a later migration made
+ *  NOT NULL or put under a new foreign key. The Navigator adjudicates per test from the OBSERVED failure
+ *  (a not-null / FK violation naming the tightened column = superseded fixture; anything else = a genuine
+ *  regression it omits) and prescribes the value each fixture must supply. Pure; exported for tests. */
+export function supersessionByTighteningAssessPrompt(args: {
+  scope: string;
+  tightened: string[];
+  failing: string[];
+  failureOutput?: string;
+  scopeFile: string;
+  storyId?: string;
+}): string {
+  const idField = args.storyId ? `"story_id":"${args.storyId}",` : "";
+  return (
+    `ASSESS a failed full-feature DEPLOY-VERIFY for ${args.scope}. The new work's own tests are green, but the` +
+    ` full-feature verify FAILED on the tests below: their fixtures write rows WITHOUT a value for a column a later` +
+    ` migration made REQUIRED (${args.tightened.join(", ")}: NOT NULL or a new foreign key). The constraint is the` +
+    ` intended behavior, so these are earlier tests the tightening SUPERSEDED, not broken software.\n` +
+    `Failing tests:\n${args.failing.map((n) => `  ${n}`).join("\n")}\n\n` +
+    (args.failureOutput
+      ? `OBSERVED failure output (the deploy-verify run) – adjudicate from THIS: a not-null or foreign-key violation` +
+        ` naming ${args.tightened.join("/")} is proof of supersession, and so is a test that asserts a DIFFERENT` +
+        ` constraint fires (e.g. it expects a ForeignKeyViolation but gets a NotNullViolation) when its insert also` +
+        ` omits ${args.tightened.join("/")}, because the now-required column is rejected first. Any other failure is` +
+        ` a genuine regression:\n\`\`\`\n${args.failureOutput}\n\`\`\`\n\n`
+      : "") +
+    `For EACH test, decide: does it fail only because its fixture omits the now-required column = SUPERSEDED, or is` +
+    ` it a GENUINE regression? For each SUPERSEDED test prescribe the value its fixture must supply (e.g. reference an` +
+    ` existing row for a foreign key) through the path it already writes by, WITHOUT weakening any assertion or` +
+    ` relaxing the constraint.\n` +
+    `Write your directives to ${args.scopeFile} as {"version":1,${idField}"directives":[{"node_id":"<path::test>",` +
+    `"directive":"<what to supply>"}]} – one entry per test you confirm is superseded. If a failure is a GENUINE` +
+    ` regression, OMIT it (write no file, or an empty directives array); the orchestration then raises it to a human.` +
+    ` Write ONLY that file.`
+  );
+}
+
+/** Whether the project's promotion is HALF-DONE (git merged, parent schema never confirmed), so the
+ *  `merge` action resumes the schema migration instead of re-running the git merge. Best-effort: an
+ *  unreadable state reads false (the normal merge runs and reports its own precondition). */
+export function mergeSchemaPending(projectDir: string): boolean {
+  try {
+    return promotionSchemaPending(readWorkflowState(projectDir));
+  } catch {
+    return false;
+  }
+}
+
+/** The Navigator ASSESS-DEPLOY directive for BEHAVIOR supersession: a story-level deploy-verify ran the
+ *  whole feature's suite after the deploying story's own tests passed, and tests from OTHER stories failed.
+ *  The Navigator adjudicates each against the deploying story's acceptance-criteria clauses: a test is
+ *  superseded ONLY where an AC defines behavior that contradicts what the test pins (and the directive must
+ *  cite that AC); anything else is a genuine regression it omits, so the orchestration raises it to a
+ *  human. Pure; exported for tests. */
+export function supersessionByBehaviorAssessPrompt(args: {
+  storyId: string;
+  behaviorAcs: { id: string; then: string }[];
+  failing: string[];
+  failureOutput?: string;
+  scopeFile: string;
+}): string {
+  return (
+    `ASSESS a failed full-feature DEPLOY-VERIFY for story ${args.storyId}. The story's OWN tests passed, but the` +
+    ` full-feature verify FAILED on the tests below, which belong to OTHER stories. Decide for EACH whether story` +
+    ` ${args.storyId}'s acceptance criteria REDEFINED the behavior that test pins (then the older assertion is` +
+    ` SUPERSEDED), or whether the story BROKE behavior no AC changed (a GENUINE regression).\n` +
+    `Story ${args.storyId}'s acceptance criteria (the ONLY ground for supersession):\n` +
+    args.behaviorAcs.map((a) => `  ${a.id}: ${a.then}`).join("\n") +
+    `\n\nFailing tests:\n${args.failing.map((n) => `  ${n}`).join("\n")}\n\n` +
+    (args.failureOutput
+      ? `OBSERVED failure output (the deploy-verify run) – adjudicate from THIS:\n\`\`\`\n${args.failureOutput}\n\`\`\`\n\n`
+      : "") +
+    `A test is SUPERSEDED only when one of the ACs above explicitly defines the new behavior it now fails on` +
+    ` (e.g. an AC states the exact message, status, or shape). Cite that AC in the directive and prescribe the` +
+    ` minimal change to the older assertion that matches it, keeping the test's other assertions. If NO AC above` +
+    ` defines the behavior, it is a GENUINE regression: OMIT it.\n` +
+    `Write your directives to ${args.scopeFile} as {"version":1,"story_id":"${args.storyId}","directives":` +
+    `[{"node_id":"<path::test>","directive":"<AC id>: <the minimal assertion change>"}]} – one entry per test you` +
+    ` confirm is superseded. Write no file (or an empty directives array) if none is; the orchestration then` +
+    ` raises it to a human. Write ONLY that file.`
+  );
+}
+
+/** Whether `projectDir` is a LINKED git worktree (a parallel feature lane): its `.git` is a FILE pointing
+ *  at the main repository, not a directory. Best-effort: unreadable reads false (the main worktree path). */
+export function isLinkedWorktree(projectDir: string): boolean {
+  try {
+    return fs.statSync(join(projectDir, ".git")).isFile();
+  } catch {
+    return false;
+  }
 }

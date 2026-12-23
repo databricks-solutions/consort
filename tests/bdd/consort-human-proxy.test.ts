@@ -12,7 +12,7 @@
 // SKIPPED, with the violations as the reason, never approved.
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from "fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { drainGatesAsHumanProxy, supplyArtifact, supplyRequests, supplyProposals } from "../../consort/gates/human-proxy";
@@ -94,6 +94,22 @@ describe("drainGatesAsHumanProxy: never fabricates (Layer 1)", () => {
     expect(state.gates.promote.status).toBe("open");
     expect(state.gates.deploy.status).toBe("open");
     assertNoFabricatedHashes(tdd);
+  });
+
+  it("a refusal of the ONE gate the drive asked for is recorded as an escalation (never a silent stall)", () => {
+    // Action Tracker F5: the deploy gate was refused, nothing was written, the drive re-derived the same
+    // approve until the stall guard aborted with no record the dashboard could show.
+    const result = drainGatesAsHumanProxy({ featureId: FEATURE_ID, consortDir: tdd, onlyGate: "deploy" });
+    expect(result.skipped.map((s) => s.gate)).toEqual(["deploy"]);
+    const escalations = readdirSync(join(tdd, "escalations")).map((f) => JSON.parse(readFileSync(join(tdd, "escalations", f), "utf8")));
+    expect(escalations).toHaveLength(1);
+    expect(escalations[0]).toMatchObject({ source: "gate-rejected:deploy", feature_id: FEATURE_ID });
+    expect(escalations[0].reason).toMatch(/deploy-evidence/);
+  });
+
+  it("a drain of every gate records no escalation for the gates that are simply not ready", () => {
+    drainGatesAsHumanProxy({ featureId: FEATURE_ID, consortDir: tdd });
+    expect(existsSync(join(tdd, "escalations"))).toBe(false);
   });
 
   it("does NOT bind any gate to the placeholder hash even when all artifacts are absent", () => {

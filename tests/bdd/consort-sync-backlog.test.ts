@@ -12,6 +12,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import {
   featureRequestMd,
+  unknownBacklogFeatures,
   sprintRequestedJson,
   readRequested,
   writeRequested,
@@ -130,5 +131,40 @@ describe("the drive runner executes a sync-backlog command (not a no-op)", () =>
 
     expect(existsSync(backlogJson(tdd, SPRINT)), "runner's sync-backlog wrote backlog.json").toBe(true);
     expect(deriveSprintPlanningState(tdd, SPRINT, { skipSizing: true }).planning?.requestsAuthored).toBe(true);
+  });
+});
+
+describe("unknownBacklogFeatures: a backlog may only name proposed features", () => {
+  // The action-tracker run: the planner proposed F4-edit-action, the backlog commit declared F4-edit (no
+  // proposal, estimate, or request), and the kit recorded it.
+
+  function planned(): string {
+    const d = mkdtempSync(join(tmpdir(), "backlog-ids-"));
+    mkdirSync(join(d, "planning"), { recursive: true });
+    writeFileSync(
+      join(d, "planning", "estimates.json"),
+      JSON.stringify({ estimates: [{ feature_id: "F1-meetings", size: "L" }, { feature_id: "F4-edit-action", size: "M" }] }),
+    );
+    return d;
+  }
+
+  it("names an id no estimate or request describes", () => {
+    const d = planned();
+    expect(unknownBacklogFeatures(d, ["F1-meetings", "F4-edit"])).toEqual(["F4-edit"]);
+    rmSync(d, { recursive: true, force: true });
+  });
+
+  it("accepts estimated ids, and an id that already has a feature-request.md", () => {
+    const d = planned();
+    mkdirSync(join(d, "features", "F9-seeded"), { recursive: true });
+    writeFileSync(join(d, "features", "F9-seeded", "feature-request.md"), "# F9\n");
+    expect(unknownBacklogFeatures(d, ["F1-meetings", "F4-edit-action", "F9-seeded"])).toEqual([]);
+    rmSync(d, { recursive: true, force: true });
+  });
+
+  it("does not block when there are no estimates yet (a seed project)", () => {
+    const d = mkdtempSync(join(tmpdir(), "backlog-ids-"));
+    expect(unknownBacklogFeatures(d, ["F4-edit"])).toEqual([]);
+    rmSync(d, { recursive: true, force: true });
   });
 });

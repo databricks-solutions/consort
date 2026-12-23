@@ -865,6 +865,8 @@ describe("topology — the intended workflow (lanes, steps, nodes)", () => {
         ["d-dba", "d-ts"],
         ["d-ts", "d-nav"],
         ["d-nav", "d-gate"],
+        // The next-cycle loop: navigator reflect -> spec-author acceptance criteria (green arc, above).
+        ["d-nav", "d-spec"],
       ]);
       expect(design.backEdges.map((e) => [...e])).toEqual([
         ["d-nav", "d-spec", "revise on findings"],
@@ -885,6 +887,7 @@ describe("topology — the intended workflow (lanes, steps, nodes)", () => {
         "b-refactor",
         "b-repair",
         "b-perm",
+        "b-rebase",
         "b-hil",
         "b-accept",
       ]);
@@ -892,12 +895,14 @@ describe("topology — the intended workflow (lanes, steps, nodes)", () => {
 
     it("owns the happy-path steps by role and match", () => {
       expect(stepOf("build", "b-red").role).toBe("navigator");
-      expect(stepOf("build", "b-red").match).toEqual({ role: "navigator", phase: "red", buildModeNot: ["reflect", "review", "assess", "assess-refactor", "assess-deploy"] });
+      expect(stepOf("build", "b-red").match).toEqual({ role: "navigator", phase: "red", buildModeAny: ["reauthor"], buildModeNot: ["reflect", "review", "assess", "assess-refactor", "assess-deploy"] });
       expect(stepOf("build", "b-green").role).toBe("driver");
-      expect(stepOf("build", "b-green").match).toEqual({ role: "driver", buildModeNot: ["refactor", "repair", "refactor-superseded", "refactor-deploy", "green-superseded"] });
+      expect(stepOf("build", "b-green").match).toEqual({ role: "driver", buildModeNot: ["refactor", "repair", "refactor-superseded", "refactor-deploy", "green-superseded", "revise-rebase"] });
       expect(stepOf("build", "b-review").role).toBe("navigator");
       // The one post-green navigator judgment: review (clean) + assess (verify fail) folded together.
-      expect(stepOf("build", "b-review").match).toEqual({ role: "navigator", buildModeAny: ["review", "assess", "assess-refactor"] });
+      expect(stepOf("build", "b-review").match).toEqual({ role: "navigator", buildModeAny: ["review", "assess", "assess-refactor", "assess-rebase"] });
+      // Rebase-and-revise: the Driver's squash/revise box, reached by the yellow `rebase` arm.
+      expect(stepOf("build", "b-rebase").match).toEqual({ role: "driver", buildModeAny: ["revise-rebase"] });
       expect(stepOf("build", "b-refactor").role).toBe("driver");
       expect(stepOf("build", "b-refactor").match).toEqual({ role: "driver", buildModeAny: ["refactor"] });
     });
@@ -930,11 +935,13 @@ describe("topology — the intended workflow (lanes, steps, nodes)", () => {
         ["b-green", "b-review"],
         ["b-review", "b-refactor"],
         ["b-refactor", "b-red"],
-        ["b-refactor", "b-accept"],
+        // The gate is reached from the Navigator's assess decision (review -> accept), not from refactor.
+        ["b-review", "b-accept"],
       ]);
       expect(build.backEdges.map((e) => [...e])).toEqual([
         ["b-review", "b-repair", "regression"],
         ["b-review", "b-perm", "supersession"],
+        ["b-review", "b-rebase", "rebase"],
         ["b-review", "b-hil", "genuine"],
       ]);
     });
@@ -1000,8 +1007,11 @@ describe("topology — the intended workflow (lanes, steps, nodes)", () => {
         refactor: "build",
         review: "build",
         repair: "build",
+        reauthor: "build",
         assess: "build",
         "assess-refactor": "build",
+        "assess-rebase": "build",
+        "revise-rebase": "build",
         deploy: "deploy",
         promote: "promote",
       });
@@ -1090,9 +1100,13 @@ describe("topology — the deploy lane (dashboard-native)", () => {
       "dp-pr->dp-ci", "dp-ci->dp-promgate", "dp-promgate->dp-merge",
     ]);
     const back = deploy.backEdges.map(([a, b]) => `${a}->${b}`);
-    expect(back).toContain("dp-verify->dp-assess"); // verify fails
-    expect(back).toContain("dp-refactor->dp-deploy"); // re-deploy after scoping
-    expect(back).toContain("dp-assess->dp-hil"); // genuine failure → escalate
+    // The self-heal (assess-deploy / scope-deploy) collapses INTO the Verify / Deploy boxes (those
+    // states flash the box in the navigator/driver colour; see COLLAPSE in LaneGraph). What remains is
+    // ONE yellow dashed recovery loop: a failed verify re-deploys.
+    expect(back).toContain("dp-verify->dp-deploy"); // re-deploy
+    expect(back).not.toContain("dp-verify->dp-assess"); // assess-deploy collapsed into Verify
+    expect(back).not.toContain("dp-refactor->dp-deploy"); // scope-deploy collapsed into Deploy
+    expect(back).toContain("dp-assess->dp-hil"); // genuine failure → escalate (box not drawn)
     // The promote SCM steps have no self-heal — a non-zero exit escalates straight to the HIL.
     expect(back).toContain("dp-pr->dp-promote-hil"); // prepare-pr fails
     expect(back).toContain("dp-ci->dp-promote-hil"); // CI red
@@ -1473,5 +1487,22 @@ describe("topology — reachedThisPass (pass-scoped traversal)", () => {
     const reached = reachedThisPass([dSpec, ...cycle1, cut]);
     expect(reached.has("d-spec")).toBe(true); // upstream design is behind the frontier, untouched by the cut
     expect(reached.has("b-green")).toBe(false); // build cleared at the cut
+  });
+});
+
+describe("navigator reauthor turn lights the RED box (not the last-lit gate)", () => {
+  // The action-tracker F1/S3 live run: `navigator START reauthor` (phase + buildMode "reauthor") had no
+  // node mapping, so the board stayed on the story's already-approved spec gate.
+  it("phase.start reauthor -> build lane b-red, and the phase maps to the build node", () => {
+    const e = {
+      timestamp: "2026-12-18T20:54:03.024Z",
+      level: "info",
+      role: "navigator",
+      event: "phase.start",
+      message: "navigator START reauthor",
+      metadata: { feature_id: "F1-meetings", phase: "reauthor", story: "S3-open-meeting-actions", buildMode: "reauthor", ac: "AC1-open-shows-actions" },
+    } as unknown as AgentLogEvent;
+    expect(laneStepForEvent(e)).toEqual({ lane: "build", step: "b-red" });
+    expect(PHASE_TO_NODE.reauthor).toBe("build");
   });
 });

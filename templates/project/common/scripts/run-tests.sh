@@ -43,11 +43,13 @@ if [ -n "${VERIFY_DATABASE_URL:-}" ]; then
   export DATABASE_URL="$VERIFY_DATABASE_URL"
   # CI-FAITHFUL CLEAN BASELINE. The child is forked off the EXPERIMENT branch, which carries app rows
   # accumulated by earlier verify passes + the app's own e2e writes. CI instead forks a fresh branch off
-  # the PR base and migrates with NO seed, so its app tables are EMPTY. If the verify runs on the
-  # accumulated rows, a test that asserts rendered content WITHOUT seeding its own row (a test-owns-state
-  # violation) passes here on ambient data and only breaks at CI — past every build gate. Truncate the
-  # child's app tables (schema kept; alembic_version kept) so the verify runs on the SAME empty baseline
-  # as CI: such a bug then FAILS in-cycle, where the Navigator/Driver re-author it through the turns.
+  # the PR base and MIGRATES IT FROM BASE, which RUNS every migration's data step, so reference rows a
+  # migration seeds (an `op.bulk_insert` roster, lookup values) ARE present in CI while accumulated app
+  # rows are not. Reproduce exactly that: DROP the child's app schema (alembic_version with it) so the
+  # `alembic upgrade head` below rebuilds it from base. A test that asserts content WITHOUT seeding its own
+  # row (a test-owns-state violation) then FAILS in-cycle, as it would at CI. Truncating instead (schema +
+  # alembic_version kept) also wiped migration-seeded reference rows that a no-op `upgrade head` never
+  # restores, a baseline CI never has, so tests needing the seeded roster failed on a correct app.
   # Python-first (matches the ephemeral-verify follow-up for Java/.NET). Opt out: LAKEBASE_CONSORT_CLEAN_VERIFY_DB=0.
   if { [ -f "$REPO_ROOT/pyproject.toml" ] || [ -f "$REPO_ROOT/requirements.txt" ]; } && [ "${LAKEBASE_CONSORT_CLEAN_VERIFY_DB:-1}" != "0" ]; then
     ( cd "$REPO_ROOT" && uv run --extra dev python - <<'PY'
@@ -57,13 +59,12 @@ if url.startswith("postgresql://"):
     url = url.replace("postgresql://", "postgresql+psycopg://", 1)
 e = sa.create_engine(url)
 with e.begin() as c:
-    names = [r[0] for r in c.exec_driver_sql(
-        "select tablename from pg_tables where schemaname='public' and tablename <> 'alembic_version'")]
-    if names:
-        c.exec_driver_sql("TRUNCATE TABLE " + ", ".join('"%s"' % n for n in names) + " RESTART IDENTITY CASCADE")
-        print(f"clean-verify-db: truncated {len(names)} app table(s) to the CI-faithful empty baseline")
+    # The same reset the kit uses for a disposable branch DB (deploy.ts buildBranchSchemaResetCommand).
+    c.exec_driver_sql("DROP SCHEMA public CASCADE")
+    c.exec_driver_sql("CREATE SCHEMA public")
+    print("clean-verify-db: reset the child's app schema; alembic upgrade head rebuilds it from base (CI-faithful, migration seeds included)")
 PY
-    ) || echo "clean-verify-db: truncate skipped (non-fatal) — verify continues on the forked child"
+    ) || echo "clean-verify-db: reset skipped (non-fatal); verify continues on the forked child"
   fi
 fi
 
@@ -90,6 +91,27 @@ if [ "$#" -eq 0 ] && [ ! -f "$REPO_ROOT/client/package.json" ] && [ -d "$REPO_RO
     echo "  backend-only project. This is a real coverage gap, not a flake , do not bypass it." >&2
     exit 1
   fi
+fi
+
+# FEATURE SCOPE (story deploy): SFTDD_SCOPE_FILES lists THIS feature's own test files (repo-relative,
+# space-separated), set by the per-story deploy verify. Each suite runs only its slice: pytest the
+# tests/**.py files, Vitest the client unit/component files, Playwright the client/tests/e2e specs; a
+# suite with no file in scope is skipped. Unset => the full suite (feature deploy, merge gate, CI).
+# Only a full run (no positional args) is scoped; an explicit path arg is honored verbatim.
+SCOPE_PY=""
+SCOPE_VITEST=""
+SCOPE_E2E=""
+if [ "$#" -eq 0 ] && [ -n "${SFTDD_SCOPE_FILES:-}" ]; then
+  for f in $SFTDD_SCOPE_FILES; do
+    [ -f "$REPO_ROOT/$f" ] || continue
+    case "$f" in
+      client/tests/e2e/*.spec.*) SCOPE_E2E="$SCOPE_E2E ${f#client/}" ;;
+      client/*.test.*) SCOPE_VITEST="$SCOPE_VITEST ${f#client/}" ;;
+      tests/e2e/*) ;;
+      tests/*.py) SCOPE_PY="$SCOPE_PY $f" ;;
+    esac
+  done
+  echo "Feature-scoped verify (SFTDD_SCOPE_FILES): pytest[${SCOPE_PY:- none}] vitest[${SCOPE_VITEST:- none}] e2e[${SCOPE_E2E:- none}]"
 fi
 
 # Detect project language and run pending migrations before tests.
@@ -147,20 +169,29 @@ elif [ -f "$REPO_ROOT/requirements.txt" ] || [ -f "$REPO_ROOT/pyproject.toml" ];
   # playwright" before the e2e block is reached. An explicit path arg is honored
   # verbatim (the per-cycle layer runner).
   if [ "$#" -eq 0 ]; then
+    # Feature scope (above): pytest only this feature's backend files; none in scope => skip pytest.
+    pytest_targets="--ignore=tests/e2e"
+    [ -n "${SFTDD_SCOPE_FILES:-}" ] && pytest_targets="$SCOPE_PY"
     # SFTDD_PYTEST_MARKER lets the verify split the suite across ISOLATED ephemeral
     # branches: the main pass runs `not migration`, then a second pass runs
     # `migration`-marked tests on their OWN branch, so a reversibility test's
     # downgrade cannot corrupt the shared verify DB for its siblings. When a marker
     # selects zero tests pytest exits 5 (nothing collected); that is not a failure.
-    if [ -n "${SFTDD_PYTEST_MARKER:-}" ]; then
+    if [ -n "${SFTDD_SCOPE_FILES:-}" ] && [ -z "$SCOPE_PY" ]; then
+      echo "No backend test file in this feature's scope - skipping pytest."
+      [ -n "${SFTDD_PYTEST_MARKER:-}" ] && exit 0
+    elif [ -n "${SFTDD_PYTEST_MARKER:-}" ]; then
       set +e
-      uv run --extra dev pytest --ignore=tests/e2e -m "$SFTDD_PYTEST_MARKER"
+      # shellcheck disable=SC2086 # pytest_targets is a word list (paths carry no spaces)
+      uv run --extra dev pytest $pytest_targets -m "$SFTDD_PYTEST_MARKER"
       rc=$?
       set -e
       [ "$rc" -eq 5 ] && rc=0
       exit "$rc"
+    else
+      # shellcheck disable=SC2086
+      uv run --extra dev pytest $pytest_targets
     fi
-    uv run --extra dev pytest --ignore=tests/e2e
   else
     uv run --extra dev pytest "$@"
   fi
@@ -236,10 +267,17 @@ if [ "$#" -eq 0 ] && [ -f "$REPO_ROOT/client/package.json" ]; then
   # with no `typecheck` script; a type error fails the run (set -e), exactly like a test.
   echo "Running client strict typecheck (tsc --noEmit, matching CI's build)..."
   ( cd "$REPO_ROOT/client" && npm run typecheck --if-present )
-  echo "Running client unit tests (Vitest)..."
-  if [ -n "$SFTDD_CLIENT_GREP" ]; then
+  if [ -n "${SFTDD_SCOPE_FILES:-}" ] && [ -z "$SCOPE_VITEST" ]; then
+    echo "No client unit test file in this feature's scope - skipping Vitest."
+  elif [ -n "${SFTDD_SCOPE_FILES:-}" ]; then
+    echo "Running client unit tests (Vitest, feature-scoped)..."
+    # shellcheck disable=SC2086 # SCOPE_VITEST is a word list of client-relative paths
+    ( cd "$REPO_ROOT/client" && npm test -- $SCOPE_VITEST )
+  elif [ -n "$SFTDD_CLIENT_GREP" ]; then
+    echo "Running client unit tests (Vitest)..."
     ( cd "$REPO_ROOT/client" && npm test -- -t "$SFTDD_CLIENT_GREP" )
   else
+    echo "Running client unit tests (Vitest)..."
     ( cd "$REPO_ROOT/client" && npm test )
   fi
 fi
@@ -323,7 +361,9 @@ assert_backend_is_ours() {
   fi
 }
 
-if [ "$#" -eq 0 ] && [ -d "$REPO_ROOT/client/tests/e2e" ] \
+if [ "$#" -eq 0 ] && [ -n "${SFTDD_SCOPE_FILES:-}" ] && [ -z "$SCOPE_E2E" ] && [ -d "$REPO_ROOT/client/tests/e2e" ]; then
+  echo "No client E2E spec in this feature's scope - skipping Playwright."
+elif [ "$#" -eq 0 ] && [ -d "$REPO_ROOT/client/tests/e2e" ] \
    && { [ -z "${CONSORT_CYCLE_LAYER:-}" ] || [ "${CONSORT_CYCLE_LAYER:-}" = "E2E" ]; }; then
   client_e2e_spec="$(find "$REPO_ROOT/client/tests/e2e" -type f \( -name '*.spec.ts' -o -name '*.spec.tsx' -o -name '*.spec.js' -o -name '*.spec.mjs' \) 2>/dev/null | head -n 1)"
   if [ -n "$client_e2e_spec" ]; then
@@ -355,7 +395,11 @@ if [ "$#" -eq 0 ] && [ -d "$REPO_ROOT/client/tests/e2e" ] \
     assert_backend_is_ours
     e2e_rc=0
     # #2 scoped-lane: scope the E2E to THIS AC's @T specs (gated on CONSORT_SCOPE_AC; fleet runs full).
-    if [ -n "$SFTDD_CLIENT_GREP" ]; then
+    if [ -n "$SCOPE_E2E" ]; then
+      # Feature scope: only this feature's specs.
+      # shellcheck disable=SC2086 # SCOPE_E2E is a word list of client-relative paths
+      ( cd "$REPO_ROOT/client" && ./node_modules/.bin/playwright install chromium && CI=1 npm run test:e2e -- $SCOPE_E2E ) || e2e_rc=$?
+    elif [ -n "$SFTDD_CLIENT_GREP" ]; then
       ( cd "$REPO_ROOT/client" && ./node_modules/.bin/playwright install chromium && CI=1 npm run test:e2e -- --grep "$SFTDD_CLIENT_GREP" ) || e2e_rc=$?
     else
       ( cd "$REPO_ROOT/client" && ./node_modules/.bin/playwright install chromium && CI=1 npm run test:e2e ) || e2e_rc=$?

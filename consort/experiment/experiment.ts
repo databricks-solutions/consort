@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "fs";
+import { dropEphemeralVerifyChildren } from "../smells/ephemeral-verify.js";
 import { join } from "path";
 import { execFileSync } from "node:child_process";
 import { createPairedBranch, deletePairedBranch } from "@databricks-solutions/lakebase-scm-utils/lakebase";
@@ -258,6 +259,8 @@ export interface CutExperimentArgs extends BranchLookupOpts {
 export interface CutExperimentDeps {
   createPairedBranch?: typeof createPairedBranch;
   deletePairedBranch?: typeof deletePairedBranch;
+  /** Inject for tests: delete the stale branch's leftover ephemeral verify children before the drop. */
+  dropVerifyChildren?: (instance: string, parentBranch: string) => Promise<string[]>;
 }
 
 export interface ExperimentRecord {
@@ -345,6 +348,13 @@ export async function cutExperiment(args: CutExperimentArgs, deps: CutExperiment
   // git branch is torn down too (PAIRED). Best-effort: a missing branch or a
   // teardown hiccup must not block the fresh fork, which is the whole point.
   if (resetStaleBranch) {
+    // An interrupted verify can leave `-vrfy-` children on the stale branch, and Lakebase will not delete
+    // a branch with children, so drop them first or the "fresh" fork reuses the stale branch.
+    try {
+      await (deps.dropVerifyChildren ?? dropEphemeralVerifyChildren)(lookup.instance, branch);
+    } catch {
+      /* best-effort: listing failed; the drop below still tries */
+    }
     try {
       await dropBranch({ instance: lookup.instance, branch, cwd: projectDir });
     } catch {

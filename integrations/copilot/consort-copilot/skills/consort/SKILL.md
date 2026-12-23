@@ -248,9 +248,26 @@ the empty template, the project has no intake yet — do NOT run planning. Inste
 - own project → do **Step 2d** now (interview the human → write `.consort/intake/answers.md`), or
 - the bundled example → run `./scripts/lk lakebase-stage-first-project` (pulls in the StockFlow intake + feature-requests).
 
-**3c — Drive mode.** Offer the human one of: **whole sprint** (autonomous — flows plan → per-feature
+**3c – Drive mode.** Offer the human one of: **whole sprint** (autonomous, flows plan → per-feature
 design → build → deploy, pausing only at gates; re-invoke to continue past an approved gate) OR **one phase
 at a time** (you run a single phase and stop for review). Carry their choice into the enact below.
+
+**3c-parallel – Parallel vs one-at-a-time (driven by the ENGINE, not your judgement).** Do NOT reason about
+which features are ready or hand-write a fan-out command. Run `./scripts/lk consort-preflight --json` and read
+its **`parallel`** field: when 2+ committed features share the same ready next phase it is
+`{ ready_phase, features[], enact }` carrying the EXACT command; it is `null` when there is no opportunity
+(0/1 ready, or ready features at different phases). When non-null, ask the human (plain chat) whether to
+**drive these N features in parallel** or **one at a time**; on parallel, run its `enact` verbatim – always:
+```bash
+./scripts/lk consort-drive --parallel --features F2,F3,F4 --only <phase>   # the preflight.parallel.enact
+```
+There is ONE door for driving work – `consort-drive` – and parallel is just its `--parallel` mode: each
+feature runs in its own git worktree + paired Lakebase branch, concurrently, failure-isolated (a lane's
+`raise-to-hil` is that feature's blocker, not the batch's), bounded by `--cap` (default
+`build.parallelFeatureLaneCap`). It prints a per-feature OK/FAIL table at the end. When `parallel` is `null`,
+do not offer it. Re-read `consort-preflight` at each later decision point (the ready set changes as phases
+complete). This is the SAME engine signal + one door Claude's `/consort:start` uses, so the two coordinators
+stay in lockstep by construction.
 
 **3d — Enact.** The kit DERIVES the next ready action. Ask it, then run exactly what it hands back:
 ```bash

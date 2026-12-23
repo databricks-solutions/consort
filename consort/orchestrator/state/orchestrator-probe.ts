@@ -9,6 +9,8 @@
 //   - test list:  stories/<S>/test-list.json
 //   - RED/GREEN:  cycles/<feature>/<S>/<AC>/cycle-NNN.json `red_at`/`green_at`
 
+import { integrationState } from "../../deploy/integrate-parent.js";
+import { specDefectReopenCount } from "../../experiment/spec-defect-reopen.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -31,14 +33,16 @@ import { storyDeployVerified } from "../../deploy/deploy.js";
 import {
   deployVerifyNeedsAssess,
   deployVerifyRefactorPending as deployVerifyRefactorPendingMarker,
+  readDeployVerifyAssessMarker,
 } from "../../smells/deploy-verify-assess.js";
+import { readCiFailure } from "../../deploy/ci-failure.js";
 import {
   refactorVerifyNeedsAssess as refactorVerifyNeedsAssessMarker,
   refactorVerifyRefactorPending as refactorVerifyRefactorPendingMarker,
 } from "../../smells/refactor-verify-assess.js";
-import { readWorkflowState, SCM_STATES } from "@databricks-solutions/lakebase-scm-utils/lakebase";
+import { readWorkflowState, SCM_STATES, promotionSchemaPending } from "@databricks-solutions/lakebase-scm-utils/lakebase";
 import { firstPendingEscalation } from "../../gates/escalation.js";
-import { specLevelSmell, priorReviseCount, isBuildRefactorRoutableSmell, isReflectSmell, priorReflectReviseCount, REFLECT_REVISE_CAP, storyTestListFingerprint, lastReflectReviseFingerprint, lastReflectReviseSmell } from "../../smells/smells.js";
+import { specLevelSmell, priorReviseCount, isBuildRefactorRoutableSmell, isReflectSmell, priorReflectReviseCount, REFLECT_REVISE_CAP, storyTestListFingerprint, lastReflectReviseFingerprint, lastReflectLapRevisedArchitecture } from "../../smells/smells.js";
 import { reflectionPassed, reflectionVerdictWritten } from "../../smells/reflection.js";
 import { reauthorNeeded } from "../../smells/reauthor-resilience.js";
 import { testListConforms as testListConformsFor } from "../../smells/testlist-conformance.js";
@@ -178,6 +182,17 @@ export function readDriveContext(consortDir: string, featureId: string, projectD
   // gate, mirroring the per-story self-heal. Read at feature scope (storyId omitted).
   const verifyAssessEligible = deployVerifyNeedsAssess(consortDir, featureId);
   const verifyRefactorPending = deployVerifyRefactorPendingMarker(consortDir, featureId);
+  const verifyHealRefactored = readDeployVerifyAssessMarker(consortDir, featureId)?.refactored === true;
+  // Rebase-and-revise state (one owner: features/<F>/integration.json). Only for a feature on a real
+  // claimed branch with a recorded parent tier: without one there is nothing to integrate onto, and a
+  // hermetic / pre-claim state derives exactly as before.
+  let hasParentTier = false;
+  try {
+    hasParentTier = Boolean(readWorkflowState(projectDir ?? path.dirname(consortDir))?.parent_branch);
+  } catch {
+    hasParentTier = false;
+  }
+  const integ = hasParentTier ? integrationState(consortDir, featureId) : undefined;
 
   // Promote: the SCM workflow-state (.lakebase/workflow-state.json, project root)
   // is the source of truth for prepare-pr / wait-ci / merge (the SCM ladder
@@ -186,8 +201,11 @@ export function readDriveContext(consortDir: string, featureId: string, projectD
   // defaults to the parent of .tdd.
   const proj = projectDir ?? path.dirname(consortDir);
   let scmState: string | undefined;
+  let schemaPending = false;
   try {
-    scmState = readWorkflowState(proj)?.state;
+    const ws = readWorkflowState(proj);
+    scmState = ws?.state;
+    schemaPending = promotionSchemaPending(ws);
   } catch {
     scmState = undefined;
   }
@@ -197,11 +215,18 @@ export function readDriveContext(consortDir: string, featureId: string, projectD
     const t = (SCM_STATES as readonly string[]).indexOf(target);
     return i >= 0 && t >= 0 && i >= t;
   };
+  const ciFailure = readCiFailure(consortDir, featureId)?.status;
   const promote = {
     prReady: atOrPast("pr-ready"),
     ciGreen: atOrPast("ci-green"),
     prApproved: readGateApproved(featureId, consortDir, "promote"),
-    merged: scmState === "merged",
+    // `merged` means what the vocabulary defines: released into the parent tier in git AND Lakebase.
+    // A git merge whose parent schema never confirmed (no migrate_completed_at) is NOT merged – the
+    // feature derives the `merge` action again (which resumes the schema migration) instead of `done`,
+    // so a restart can neither skip it as shipped nor move on to the next feature over an empty tier.
+    merged: scmState === "merged" && !schemaPending,
+    schemaPending,
+    ...(ciFailure ? { ciFailure } : {}),
   };
 
   // Build-loop granularity (story | ac | hybrid-a) from the SAME single source
@@ -233,7 +258,23 @@ export function readDriveContext(consortDir: string, featureId: string, projectD
     loop,
     batchContractStories,
     planning: { intakeReady, intakeApproved: intakeApprovedOnDisk(consortDir), proposed, estimated: hasEstimates(consortDir), backlogCommitted, requestsAuthored },
-    deploy: { deployed, gateApproved, verifyAssessEligible, verifyRefactorPending, verifyPassed, reverifyAttempted },
+    deploy: {
+      deployed,
+      gateApproved,
+      verifyAssessEligible,
+      verifyRefactorPending,
+      verifyPassed,
+      reverifyAttempted,
+      ...(verifyHealRefactored ? { verifyHealRefactored } : {}),
+      ...(integ
+        ? {
+            integrationNeeded: integ.needed,
+            integrationAssessEligible: integ.assessEligible,
+            integrationRevisePending: integ.revisePending,
+            integrationBlocked: integ.blocked,
+          }
+        : {}),
+    },
     promote,
   };
 }
@@ -433,6 +474,10 @@ export function diskArtifactProbe(
       // re-projected (that would re-emit the same blind note and heal nothing):
       // force the ARCHITECT to run live (re-annotate + amend the canon).
       if (priorReviseCount(consortDir, "architect-canon-gap", story) > 0) return false;
+      // Likewise a story the reflection gate sent back to the architect (reflect-architecture-defect, e.g. an
+      // AC layered API whose outcome is client-visible): projection re-emits the SAME layers, so each revise
+      // lap healed nothing and the cap raised to the HIL (Action Tracker F5/S2: four laps, no architect turn).
+      if (priorReviseCount(consortDir, "reflect-architecture-defect", story) > 0) return false;
       const acs = storyAcIds(consortDir, featureId, story);
       if (acs.length === 0) return false;
       const layers = acs.map((ac) => readAcLayer(consortDir, featureId, ac));
@@ -628,6 +673,10 @@ export function diskArtifactProbe(
       return acId ? specDefectFromRole(consortDir, featureId, story, acId) : "test-strategist";
     },
 
+    specDefectReopens(story) {
+      return specDefectReopenCount(consortDir, featureId, story);
+    },
+
     greenUnfixableAc(story) {
       // The open RED cycle's AC, when the Navigator assessed its green-failure as a
       // genuine regression with NO fix directive (confirmed NOT driver-fixable,
@@ -754,7 +803,7 @@ export function diskArtifactProbe(
               budgetSpent = true;
             } else if (revises === 0) {
               budgetSpent = false; // first revise always allowed
-            } else if (lastReflectReviseSmell(consortDir, story) === "reflect-architecture-defect") {
+            } else if (lastReflectLapRevisedArchitecture(consortDir, story)) {
               // The prior revise was an ARCHITECTURE revise, which PRESERVES the test-list by design
               // (status/revise.ts clears it only for gate !== "architecture"). So an UNCHANGED test-list
               // fingerprint here is EXPECTED, not a stuck test-strategist — the fingerprint progress check

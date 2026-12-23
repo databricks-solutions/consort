@@ -6,6 +6,7 @@
 //
 // Usage (all take --feature <F> [--tdd-dir <dir>]; default tdd-dir = $PWD/.consort, honors legacy $PWD/.sftdd + $PWD/.tdd):
 //   consort-pipeline status        --feature F [--json]
+//   consort-pipeline commit-ledger --feature F [--project-dir P]   (commit the tracked drive-state ledger before the PR)
 //   consort-pipeline set            --feature F --story S --status <designing|awaiting-gate|ready|building|done>
 //   consort-pipeline surface        --feature F --story S                 (design done -> awaiting-gate, open the gate)
 //   consort-pipeline approve-gate   --feature F --story S --approver A [--spec-hash H] [--at ISO]
@@ -47,7 +48,7 @@ import {
   syncBreakdownToPipeline,
   resetIncompleteBreakdown,
   surfaceForGate,
-  approveStoryGateFromDisk,
+  approveOrRouteStoryGateFromDisk,
   withdrawStoryGate,
   cutStoryExperiment,
   awaitAcceptance,
@@ -69,6 +70,7 @@ import { coverInvariant, refreezeTestListGate, AmbiguousCoverageError } from "..
 import { markSmellResolved } from "../../consort/smells/smells.js";
 import { resolveAcceptMergeArgs, experimentMergeArgv } from "../../consort/experiment/experiment-merge.js";
 import { runKitBinSync } from "../../consort/config/kit-bin.js";
+import { commitTrackedDriveState } from "../../consort/pipeline/cycle-record.js";
 
 interface Args {
   cmd?: string;
@@ -169,6 +171,15 @@ async function main(): Promise<number> {
     return 0;
   }
 
+  // The feature's TRACKED drive-state ledger (features/<F>/pipeline.json, workflow-state, smells, ...)
+  // records the LAST story's acceptance AFTER that story's accept commit, so it is still dirty when the
+  // PR is prepared. Commit it onto the feature branch first, so the merged ledger shows every story done.
+  if (args.cmd === "commit-ledger") {
+    const committed = await commitTrackedDriveState(args.projectDir ?? process.cwd(), `ledger: commit ${feature} drive state before the PR`);
+    process.stdout.write(committed ? `commit-ledger: committed ${feature} drive state\n` : `commit-ledger: ${feature} drive state already committed\n`);
+    return 0;
+  }
+
   // FEIP-8024: clear an INCOMPLETE breakdown (partial story stubs with no
   // populated feature-spec.json) so the next spec-author breakdown regenerates
   // cleanly instead of deadlocking. Runs before the pipeline read so it operates
@@ -238,11 +249,15 @@ async function main(): Promise<number> {
       if (!args.approver) return usage("approve-gate needs --approver");
       // The per-story gate is approved through the ONE shared helper (FEIP-8008),
       // the same path the human-facing consort-approve-gate --story uses.
-      const r = approveStoryGateFromDisk(consortDir, feature, args.story, {
+      const r = approveOrRouteStoryGateFromDisk(consortDir, feature, args.story, {
         approver: args.approver,
         at: args.at,
         specHash: args.specHash,
       });
+      if (r.routedToArchitect) {
+        process.stdout.write(`approve-gate: ${args.story} not approved; routed to the architect-reviewer: ${r.routedToArchitect}\n`);
+        return 0;
+      }
       if (!r.ok) {
         process.stderr.write(`approve-gate: ${r.error}\n`);
         return 2;
@@ -270,7 +285,7 @@ async function main(): Promise<number> {
     case "dispatch": {
       let dispatched: string | null = null;
       const afterDispatch = updatePipeline(consortDir, feature, (p) => {
-        dispatched = dispatchNext(p) ?? null;
+        dispatched = dispatchNext(p, args.story) ?? null;
       });
       process.stdout.write(
         dispatched

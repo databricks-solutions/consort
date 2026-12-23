@@ -79,8 +79,14 @@ elif [ -f "$REPO_ROOT/requirements.txt" ] || [ -f "$REPO_ROOT/pyproject.toml" ];
       export DATABASE_URL="$_DSN"
     else
       echo "Could not mint a Lakebase credential for '${LAKEBASE_PROJECT_ID}/${LAKEBASE_BRANCH_ID}'." >&2
-      echo "NOT falling back to localhost:5432 (that would die 'connection refused' and hide this). The Databricks auth has most likely expired — re-authenticate with:" >&2
-      echo "  databricks auth login --profile \"\${DATABRICKS_CONFIG_PROFILE:-<your-profile>}\"" >&2
+      if grep -qi "branch id not found" "$_mint_err"; then
+        # Name the REAL cause: the branch does not exist (it was deleted, e.g. released by a merge, or .env
+        # still names a stale branch). Blaming expired auth here sent the human to re-authenticate in vain.
+        echo "NOT falling back to localhost:5432. The Lakebase branch '${LAKEBASE_BRANCH_ID}' does not exist (deleted, e.g. released by a merge, or .env names a stale branch). Re-point .env at the current branch (re-run the post-checkout hook: bash scripts/post-checkout.sh HEAD HEAD 1), or re-create the branch." >&2
+      else
+        echo "NOT falling back to localhost:5432 (that would die 'connection refused' and hide this). The Databricks auth has most likely expired – re-authenticate with:" >&2
+        echo "  databricks auth login --profile \"\${DATABRICKS_CONFIG_PROFILE:-<your-profile>}\"" >&2
+      fi
       echo "Underlying lakebase-get-connection error:" >&2
       sed 's/^/  /' "$_mint_err" >&2
       rm -f "$_mint_err"

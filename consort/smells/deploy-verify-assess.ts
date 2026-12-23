@@ -116,6 +116,55 @@ export function classifyDeployVerifySupersession(
 }
 
 /**
+ * Columns a migration TIGHTENED: made NOT NULL (`op.alter_column(t, col, …, nullable=False)`, or
+ * `op.add_column(t, sa.Column(col, …, nullable=False))` with no `server_default`) or put under a new
+ * FK (`op.create_foreign_key(name, t, ref, [col], …)`). A test written before the tightening may write
+ * rows without that column, so once the migration lands those writes fail at HEAD – supersession by
+ * TIGHTENING, the mirror of a contract DROP. Pure: reads the migration sources in `migrationDirs`.
+ */
+export function collectTightenedColumns(projectDir: string, migrationDirs: string[]): Set<string> {
+  const out = new Set<string>();
+  for (const dir of migrationDirs) {
+    const abs = path.join(projectDir, dir);
+    let files: string[] = [];
+    try {
+      files = fs.readdirSync(abs).filter((f) => f.endsWith(".py"));
+    } catch {
+      continue;
+    }
+    for (const f of files) {
+      let src = "";
+      try {
+        src = fs.readFileSync(path.join(abs, f), "utf8");
+      } catch {
+        continue;
+      }
+      const upgrade = src.split(/\ndef\s+downgrade\s*\(/)[0]; // only the forward direction tightens
+      for (const m of upgrade.matchAll(/alter_column\(\s*["']\w+["']\s*,\s*["'](\w+)["'][^)]*?nullable\s*=\s*False/g)) out.add(m[1]);
+      for (const m of upgrade.matchAll(/add_column\(\s*["']\w+["']\s*,\s*sa\.Column\(\s*["'](\w+)["']([^\n]*)/g)) {
+        if (/nullable\s*=\s*False/.test(m[2]) && !/server_default/.test(m[2])) out.add(m[1]);
+      }
+      for (const m of upgrade.matchAll(/create_foreign_key\([^)]*?\[\s*["'](\w+)["']\s*\]/g)) out.add(m[1]);
+    }
+  }
+  return out;
+}
+
+/**
+ * The tightened columns the deploy-verify FAILURE itself names in a constraint violation
+ * (`null value in column "<col>"`, or an FK violation's `Key (<col>)=`). Ties the supersession
+ * signal to the OBSERVED error so a column tightened long ago cannot route an unrelated
+ * failure; the Navigator still adjudicates each test. Pure.
+ */
+export function tightenedColumnsInFailure(output: string, tightened: Set<string>): string[] {
+  if (tightened.size === 0) return [];
+  const named = new Set<string>();
+  for (const m of output.matchAll(/null value in column "(\w+)"/g)) named.add(m[1]);
+  for (const m of output.matchAll(/violates foreign key constraint[^\n]*\n?[^\n]*?Key \((\w+)\)=/g)) named.add(m[1]);
+  return [...named].filter((c) => tightened.has(c)).sort();
+}
+
+/**
  * Classify which of the deploy-verify FAILING node-ids are a DRIVER-FIXABLE TEST-AUTHORING
  * SMELL: their test file carries a deterministic `checkTestSmells` finding that is NOT an
  * AUTHOR_LAYER (re-author-only) class — e.g. an over-broad migration-creator finder asserting
@@ -137,7 +186,9 @@ export function classifyDeployVerifyTestSmell(
   if (failingNodeIds.length === 0) return [];
   let violations: ReturnType<typeof checkTestSmells>["violations"];
   try {
-    violations = checkTestSmells({ projectDir, migrationDirs }).violations;
+    // backend-test-mock is checked in the FAILING tests' files only: an accepted mock is fixed forward when it breaks.
+    const mockScopeFiles = [...new Set(failingNodeIds.map((n) => n.split("::")[0]).filter(Boolean))];
+    violations = checkTestSmells({ projectDir, migrationDirs, mockScopeFiles }).violations;
   } catch {
     return []; // a guard error is advisory, never a false self-heal (nor a false escalate)
   }
@@ -173,11 +224,24 @@ export interface DeployVerifyAssessMarker {
    *  contamination, NOT a dropped column), but the APP is correct and the fix is a known
    *  localized test edit. All three route the same assess -> scope -> refactor machinery;
    *  only the directive framing + the Driver's edit differ. Absent preserves the
-   *  pre-supersession byte-identical contamination behavior. */
-  kind?: "contamination" | "supersession" | "test-smell";
+   *  pre-supersession byte-identical contamination behavior. `dependence` (the inverse of
+   *  contamination): a FEATURE-SCOPED story-deploy verify failed but the SAME verify unscoped (every
+   *  feature's tests) PASSED, so a test in scope relies on rows another test created instead of
+   *  seeding its own. Same test-owns-state fix, opposite direction. */
+  kind?: "contamination" | "supersession" | "test-smell" | "dependence" | "integration" | "test-design";
   /** For a `supersession` marker: the contract-dropped columns the failing tests
    *  reference (the ground the Navigator's assess turn confirms against). */
   dropped_columns?: string[];
+  /** For a `supersession` marker: the TIGHTENED columns (a migration made them NOT NULL or
+   *  added an FK on them) that the failing tests' writes violate – an earlier test's fixture
+   *  inserts a row without the now-required value. The fix is to SUPPLY that value. */
+  tightened_columns?: string[];
+  /** For a `supersession` marker: the BEHAVIOR the deploying story's acceptance criteria define (id +
+   *  then-clause). A story-level deploy-verify runs the whole feature's suite after the story's OWN tests
+   *  already passed, so a failing test there belongs to ANOTHER story; when this story's AC redefines what
+   *  that older test pinned (a message, a status, a shape), the older assertion is superseded. The
+   *  Navigator adjudicates against THESE clauses; with no AC defining the new behavior it is a regression. */
+  behavior_acs?: { id: string; then: string }[];
   /** For a `test-smell` marker: per failing test file, the deterministic smell the
    *  `checkTestSmells` guard found + its fix (the ground the Navigator's assess turn
    *  confirms against, and the Driver applies). */
@@ -279,8 +343,10 @@ export function writeDeployVerifyAssessMarker(
   storyId: string | undefined,
   failingNodeIds: string[],
   opts?: {
-    kind?: "contamination" | "supersession" | "test-smell";
+    kind?: "contamination" | "supersession" | "test-smell" | "dependence" | "integration" | "test-design";
     droppedColumns?: string[];
+    tightenedColumns?: string[];
+    behaviorAcs?: { id: string; then: string }[];
     smellFixes?: { node_id: string; smell: string; fix: string }[];
     failureOutput?: string;
   },
@@ -299,7 +365,12 @@ export function writeDeployVerifyAssessMarker(
     ...(storyId ? { story_id: storyId } : {}),
     ...(supersession ? { kind: "supersession" as const } : {}),
     ...(testSmell ? { kind: "test-smell" as const } : {}),
+    ...(opts?.kind === "dependence" ? { kind: "dependence" as const } : {}),
+    ...(opts?.kind === "integration" ? { kind: "integration" as const } : {}),
+    ...(opts?.kind === "test-design" ? { kind: "test-design" as const } : {}),
     ...(supersession && opts?.droppedColumns?.length ? { dropped_columns: opts.droppedColumns } : {}),
+    ...(supersession && opts?.tightenedColumns?.length ? { tightened_columns: opts.tightenedColumns } : {}),
+    ...(supersession && opts?.behaviorAcs?.length ? { behavior_acs: opts.behaviorAcs } : {}),
     ...(testSmell && opts?.smellFixes?.length ? { smell_fixes: opts.smellFixes } : {}),
     failing_node_ids: failingNodeIds,
     ...(failureTail ? { failure_output: failureTail } : {}),
@@ -392,4 +463,29 @@ export async function classifyDeployVerifyFailure(
   if (failingNodeIds.length === 0) return "genuine";
   const passedAlone = await runIsolated(failingNodeIds);
   return passedAlone ? "contamination" : "genuine";
+}
+
+/** The deploying story's acceptance criteria (id + then-clause) from `stories/<S>/acs/*.json` – the
+ *  BEHAVIOR it defines, which a behavior-supersession assess adjudicates older failing tests against.
+ *  Pure read; [] when the story or its ACs are absent. */
+export function storyBehaviorAcs(consortDir: string, featureId: string, storyId: string): { id: string; then: string }[] {
+  const fdir = findFeatureDir(consortDir, featureId);
+  if (!fdir) return [];
+  const dir = path.join(fdir, "stories", storyId, "acs");
+  let files: string[] = [];
+  try {
+    files = fs.readdirSync(dir).filter((f) => f.endsWith(".json")).sort();
+  } catch {
+    return [];
+  }
+  const out: { id: string; then: string }[] = [];
+  for (const f of files) {
+    try {
+      const ac = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")) as { id?: string; then?: string };
+      if (ac.then) out.push({ id: ac.id ?? f.replace(/\.json$/, ""), then: ac.then });
+    } catch {
+      /* unreadable AC – skip */
+    }
+  }
+  return out;
 }

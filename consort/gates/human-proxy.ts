@@ -49,10 +49,12 @@ import { readGates, GATE_NAMES, type GateName, type GatesState } from "../../con
 import { checkArtifactConformance, canonicalArtifactName } from "../../consort/orchestrator/validators/conformance/artifact-conformance.js";
 import { emitAgentLogEvent } from "../../consort/logging/agent-log.js";
 import { logGateApproved, logGateRejected } from "../../consort/logging/gate-decision-log.js";
-import { featureRequestMd, resolveConsortDir, writeRequested, featureProposalsMd, planningDir } from "../../consort/config/consort-paths.js";
+import { featureRequestMd, resolveConsortDir, writeRequested,
+  freshProposalCandidates, featureProposalsMd, planningDir } from "../../consort/config/consort-paths.js";
 // The gate CONDITION (what makes a gate advanceable) is a state-machine property,
 // not a proxy decision; it lives in the guard and is enforced on the advance path.
 import { resolveArtifactInputs, featureDir } from "../../consort/gates/gate-conformance-guard.js";
+import { writeEscalation } from "../../consort/gates/escalation.js";
 
 /**
  * Emit the HITL reviewer's decision to the centralized agent log. The mock
@@ -125,6 +127,13 @@ export function drainGatesAsHumanProxy(args: HumanProxyArgs): HumanProxyResult {
         gate,
         reason: resolved.reason,
       });
+      // The drive asked for THIS gate (--gate): a refusal that leaves nothing on disk re-derives the same
+      // approve until the stall guard aborts the run with no record (Action Tracker F5's deploy gate). Record
+      // it as an escalation carrying the reason + remedy, so the drive raises it, resumably and visibly. A
+      // drain of ALL gates (no --gate) refuses not-yet-ready gates routinely and records nothing.
+      if (args.onlyGate !== undefined) {
+        writeEscalation(consortDir, { source: `gate-rejected:${gate}`, reason: `GATE ${gate} rejected by the Human Proxy: ${resolved.reason}`, feature_id: args.featureId });
+      }
       continue;
     }
     const result = approveGate({
@@ -321,6 +330,14 @@ export function supplyRequests(args: SupplyRequestsArgs = {}): SupplyRequestsRes
   // re-supplies never shrinks the set). Membership is the full selection, not only the ids
   // whose seed was copied — a live request the metered turn will author is still in scope.
   // Only when a sprint is named (single-sprint/legacy leaves it unscoped for back-compat).
+  // LIVE run (no recorded selection): the proxy stands in for the human at the backlog gate, so it makes
+  // the human's natural pick: this sprint's FRESH proposal candidates (the ones no other sprint owns),
+  // which the Spec Author proposed and the Architect sized. Without this the gate committed NOTHING, the
+  // backlog stayed empty, and the approve-backlog-gate action repeated until the stall guard tripped.
+  // Each request is then authored live by the metered author-requests turn.
+  if (args.sprint && selected.length === 0 && pairs.length === 0) {
+    for (const id of freshProposalCandidates(consortDir, args.sprint)) selected.push(id);
+  }
   if (args.sprint && selected.length > 0) {
     writeRequested(consortDir, args.sprint, selected);
   }

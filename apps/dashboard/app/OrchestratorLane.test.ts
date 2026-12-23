@@ -40,3 +40,28 @@ describe("storyGateStatus", () => {
     expect(s.acceptance).toBeUndefined(); // S3 has not reached acceptance
   });
 });
+
+describe("unfoldedLaneStatus: a queued feature shows its own status, not the running feature's", () => {
+  // Action Tracker serial sprint: selecting F2/F3/F4 (queued, no lane corpus yet) showed F1's focus.
+  it("reads a pending lane as queued and not started; other statuses use the lane label", async () => {
+    const { unfoldedLaneStatus } = await import("./OrchestratorLane");
+    expect(unfoldedLaneStatus("pending")).toBe("queued · not started yet");
+    expect(unfoldedLaneStatus("fail")).toBe("stopped on an error");
+    expect(unfoldedLaneStatus("ok")).toBe("done");
+  });
+});
+
+describe("failedLaneDetail (a lane that stopped on an error with no escalation)", () => {
+  it("shows the coordinator's error for a failed lane with no blocker", async () => {
+    const { failedLaneDetail } = await import("./OrchestratorLane");
+    const error = 'feature F5-priority consort-drive --feature F5-priority --only deploy --gates proxy exited 1';
+    expect(failedLaneDetail({ status: "fail", error }, 0)).toBe(error);
+  });
+
+  it("defers to a blocker, and is null for a lane that did not fail", async () => {
+    const { failedLaneDetail } = await import("./OrchestratorLane");
+    expect(failedLaneDetail({ status: "fail", error: "x" }, 1)).toBeNull();
+    expect(failedLaneDetail({ status: "running", error: null }, 0)).toBeNull();
+    expect(failedLaneDetail(null, 0)).toBeNull();
+  });
+});

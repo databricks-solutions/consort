@@ -716,6 +716,20 @@ describe("diskArtifactProbe pendingEscalation.routable", () => {
     const e = diskArtifactProbe(tdd, FEATURE, STORY).pendingEscalation();
     expect(e?.routable).toEqual({ story: STORY, owning_role: "test-strategist", gate: "test_list" });
   });
+
+  it("a CO-HEALED lap (architecture + testlist from ONE reflect) is still an architecture lap: the next testlist defect routes", () => {
+    // Action Tracker r2 F1/S1: one reflect flagged BOTH AC3's layer (architect) and T11 (test-strategist). The
+    // co-heal marked both revised in one lap, but only the architect re-ran (the test-list is preserved), so
+    // the LAST revised entry was the co-healed testlist one with an unchanged fingerprint – read as a stuck
+    // strategist and halted to HIL before the test-strategist ever had a lap against the new architecture.
+    writeTestList("v1");
+    recordBlockingSmellFlag(tdd, "reflect-architecture-defect", "AC3 is client-visible; re-layer to E2E", { story_id: STORY });
+    recordBlockingSmellFlag(tdd, "reflect-testlist-defect", "T11 empty state unreachable on the shared DB", { story_id: STORY });
+    resolveOpenReflectSmellsForStory(tdd, STORY, "co-heal lap", storyTestListFingerprint(tdd, FEATURE, STORY));
+    recordBlockingSmellFlag(tdd, "reflect-testlist-defect", "AC3 (now E2E) has no client test", { story_id: STORY });
+    const e = diskArtifactProbe(tdd, FEATURE, STORY).pendingEscalation();
+    expect(e?.routable).toEqual({ story: STORY, owning_role: "test-strategist", gate: "test_list" });
+  });
 });
 
 // ---- integration: decide -> perform -> re-derive (recover, then bounded halt) -

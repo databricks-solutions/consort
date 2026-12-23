@@ -1,6 +1,6 @@
 {
   "name": "@databricks-solutions/consort",
-  "version": "0.4.60",
+  "version": "0.4.61",
   "description": "Consort: a deterministic, spec-first and test-driven agent framework for building transactional applications on Lakebase (Databricks' serverless Postgres/OLTP database, not the Delta Lakehouse). Every build cycle runs against a live copy-on-write branch of a real Postgres database; human-approval gates fail closed. Not an ETL, analytics, or data-pipeline tool. Ships shared scripts, agent skills (SCM and SFTDD), an MCP server, and an OpenAI Foundry tool spec; consumed by lakebase-scm-extension and coding agents (Claude Code, Claude Desktop, OpenAI Codex, Cursor, Databricks Genie Code).",
   "type": "module",
   "private": false,
@@ -50,6 +50,7 @@
     "consort-check-pin-lag": "./dist/bin/consort/check-pin-lag.cli.js",
     "consort-contract-clean": "./dist/bin/consort/contract-clean.cli.js",
     "consort-cross-story-context": "./dist/bin/consort/cross-story-context.cli.js",
+    "consort-register-runner": "./dist/bin/consort/register-runner.cli.js",
     "consort-reopen-story": "./dist/bin/consort/reopen-story.cli.js",
     "consort-migration-clean": "./dist/bin/consort/migration-app-clean.cli.js",
     "consort-migration-history-clean": "./dist/bin/consort/migration-history-clean.cli.js",
@@ -78,6 +79,9 @@
     "consort-resolve-escalation": "./dist/bin/consort/resolve-escalation.cli.js",
     "consort-open": "./dist/bin/consort/open.cli.js",
     "consort-park": "./dist/bin/consort/park.cli.js",
+    "consort-ci-gate": "./dist/bin/consort/ci-gate.cli.js",
+    "consort-reset-feature": "./dist/bin/consort/reset-feature.cli.js",
+    "consort-reap-lane-servers": "./dist/bin/consort/reap-lane-servers.cli.js",
     "consort-dashboard": "./dist/bin/consort/dashboard.cli.js",
     "consort-pipeline": "./dist/bin/consort/story-pipeline.cli.js",
     "consort-response-formatter": "./dist/bin/consort/response-formatter.cli.js",
@@ -93,6 +97,7 @@
     "lakebase-adopt-sftdd": "./dist/bin/lakebase/adopt-consort.cli.js",
     "lakebase-adopt-tdd": "./dist/bin/lakebase/adopt-consort.cli.js",
     "lakebase-create-project": "./dist/bin/lakebase/create-project.cli.js",
+    "lakebase-remove-project": "./dist/bin/lakebase/remove-project.cli.js",
     "lakebase-stage-first-project": "./dist/bin/lakebase/stage-first-project.cli.js",
     "lakebase-feature-status": "./dist/bin/consort/feature-status.cli.js",
     "lakebase-mcp-server": "./dist/apps/mcp-server/index.js",
@@ -155,7 +160,8 @@
     "lakebase-tdd-test-list": "./dist/bin/consort/test-list.cli.js",
     "lakebase-tdd-timing": "./dist/bin/consort/timing-report.cli.js",
     "lakebase-update-commands": "./dist/bin/lakebase/update-commands.cli.js",
-    "lakebase-update-agents": "./dist/bin/lakebase/update-agents.cli.js"
+    "lakebase-update-agents": "./dist/bin/lakebase/update-agents.cli.js",
+    "consort-integrate": "./dist/bin/consort/integrate.cli.js"
   },
   "scripts": {
     "build": "tsup",
@@ -176,7 +182,7 @@
     "version": "node scripts/sync-version.mjs"
   },
   "dependencies": {
-    "@databricks-solutions/lakebase-scm-utils": "0.3.20",
+    "@databricks-solutions/lakebase-scm-utils": "0.3.22",
     "@databricks/appkit": "^0.38.1",
     "@databricks/lakebase": "^0.4.0",
     "adm-zip": "^0.5.16",

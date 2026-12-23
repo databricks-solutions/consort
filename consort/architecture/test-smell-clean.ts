@@ -45,6 +45,11 @@ export interface TestSmellArgs {
    *  serial-first AC passes {"dropped-column-test-reference"} so the cross-story superseded set is
    *  handled once by the coordinator's sweep, not re-ground per-cycle here. */
   excludeSmells?: Set<string>;
+  /** Repo-relative test files checked for `backend-test-mock` (a happy-path unittest.mock stand-in for
+   *  the repository/session/service). Scoped, never project-wide: the cycle passes THIS feature's own test
+   *  files (new mocks are blocked at authoring) and the deploy-verify classifier passes the FAILING test's
+   *  file (an accepted mock is fixed forward only when it breaks). Absent = not checked. */
+  mockScopeFiles?: string[];
 }
 
 export type TestSmellName =
@@ -59,10 +64,13 @@ export type TestSmellName =
   | "migration-marker-presence"
   | "relative-migration-revision"
   | "migration-creator-uniqueness"
+  | "query-count-from-clause"
+  | "additive-ops-forbid-constraint-replace"
   | "reversible-invariant-round-trip"
   | "pytest-bdd-parse-conversion"
   | "dropped-column-dangling-reference"
   | "component-test-mock"
+  | "backend-test-mock"
   | "dsn-inline-credentials"
   | "unpinned-schema-diff-baseline"
   | "psycopg2-pgcode-attr"
@@ -247,7 +255,7 @@ const SMELL_FIX: Record<TestSmellName, string> = {
   "relative-migration-revision":
     "a reversibility test asserts a NAMED column is absent after a RELATIVE `downgrade -1` (and/or restores with `upgrade head`) – this assumes THAT column's migration is the current head, so the moment a later feature stacks a migration on top, `-1` reverses the WRONG migration and the column-absence assertion can never pass again (the F6/S1-broke-F1/S3 par_level class). Pin the migration's OWN revision instead: downgrade to its down_revision and upgrade to its revision, so the round-trip validates THIS migration independent of any later head",
     "migration-creator-uniqueness":
-    "this test LOCATES the migration that creates/owns a table by matching the BARE table name across migration sources (e.g. `owners = [s for s in script.walk_revisions() if \"stock_adjustments\" in Path(s.path).read_text()]`) and asserts there is exactly ONE such migration (`len(owners) == 1`). That assumes nothing else ever names the table — but a LATER story that ADDITIVELY evolves it (an index / constraint / FK migration, exactly what an additive migration + a reversible invariant legitimately permit) adds a SECOND migration whose source also names the table, so `len == 1` flips to `2 == 1` and the test goes perma-red on a CORRECT app (the F2/S3 `ix_stock_adjustments_*` class — the same later-story-moves-the-target time-bomb as the relative `downgrade -1` smell). Key on the CREATE OP: require BOTH the `create_table` operation AND the table name in the migration source — `src = Path(s.path).read_text(); if \"create_table\" in src and \"stock_adjustments\" in src` — which is unique BY CONSTRUCTION (exactly one migration creates a table) so `len(creators) == 1` stays true no matter how many later migrations touch it. Do NOT use a literal `'op.create_table(\"stock_adjustments\"' in src` predicate: it matches ZERO files under the standard alembic CONSTANT idiom (`TABLE = \"stock_adjustments\"; op.create_table(TABLE)`), because the call site reads `op.create_table(TABLE)`, not the quoted name — the two-token form is constant-safe. (A finder already referencing `create_table` is the correct shape and is NOT flagged; nor is an alembic single-head check `len(get_heads()) == 1`.)",
+    "this test LOCATES the migration that creates/owns a table by matching the BARE table name across migration sources (e.g. `owners = [s for s in script.walk_revisions() if \"stock_adjustments\" in Path(s.path).read_text()]`) and asserts there is exactly ONE such migration (`len(owners) == 1`). That assumes nothing else ever names the table – but a LATER story that ADDITIVELY evolves it (an index / constraint / FK migration, exactly what an additive migration + a reversible invariant legitimately permit) adds a SECOND migration whose source also names the table, so `len == 1` flips to `2 == 1` and the test goes perma-red on a CORRECT app (the F2/S3 `ix_stock_adjustments_*` class – the same later-story-moves-the-target time-bomb as the relative `downgrade -1` smell). Two independent substring tokens (`\"create_table\" in src and \"stock_adjustments\" in src`) are NOT unique either: a later migration that creates a DIFFERENT table with an FK to this one (`op.create_table(\"adjustment_notes\", … ForeignKey(\"stock_adjustments.id\"))`) contains BOTH tokens. Anchor the create op to the table name, handling both the literal and the alembic CONSTANT idiom (`TABLE = \"stock_adjustments\"; op.create_table(TABLE)`): `def _creates(src, table): return bool(re.search(rf\"create_table\\(\\s*['\\\"]{table}['\\\"]\", src)) or any(re.search(rf\"create_table\\(\\s*{n}\\b\", src) for n in re.findall(rf\"^(\\w+)\\s*=\\s*['\\\"]{table}['\\\"]\", src, re.M))` – then `creators = [s for s in script.walk_revisions() if _creates(Path(s.path).read_text(), \"stock_adjustments\")]`, which is unique BY CONSTRUCTION (exactly one migration creates a table) so `len(creators) == 1` holds no matter how many later migrations name it. The same anchoring applies to an index/constraint finder (`create_index\\(\\s*['\\\"]<ix_name>`). (A finder whose create op is anchored as a call pattern is NOT flagged; nor is an alembic single-head check `len(get_heads()) == 1`.)",
   "reversible-invariant-round-trip":
     "a migration_reversible persistence invariant is covered by a FORWARD-ONLY test (no downgrade), which does not exercise reversibility – and on an already-migrated shared branch a forward-only seed-then-migrate is unsatisfiable. Re-author as an explicit round-trip (downgrade → seed/migrate → upgrade → assert), or retag the reversible invariant's coverage to the round-trip test that performs it",
   "pytest-bdd-parse-conversion":
@@ -256,6 +264,8 @@ const SMELL_FIX: Record<TestSmellName, string> = {
     "a contract migration DROPPED this column, but app/seed code still references it – the migration succeeds yet the app then emits SQL for a column the DB no longer has and crashes at runtime ('column does not exist'), a path a green test suite can miss (the F6/S2 seed_dev.py class, hard rule 9: contract-incompleteness). Remove or re-point the reference to the surviving columns; NEVER re-add the column to the model or edit the migration/tests to hide it",
   "component-test-mock":
     "a client COMPONENT test (client/**/*.test.tsx) MOCKS the data path (a stubbed/spied/assigned global `fetch`, MSW, or a `vi.mock` of the app's api/service/http module). Kit principle: NEVER mock when a real counterpart exists — a component that talks to the backend in production must talk to the REAL backend in test. The vitest harness boots a real backend (vitest.globalSetup.ts) and the fetch shim (tests/setup.ts) routes `/api` to it, so render the component and let its real `/api` calls hit the live service against the paired-branch DB; assert on what comes back. Remove the mock. (A clock — vi.useFakeTimers — or a genuinely third-party module with no real counterpart stays allowed.)",
+  "backend-test-mock":
+    "a backend pytest test replaces the repository/session/service with a unittest.mock stand-in (MagicMock/Mock/create_autospec, patch/patch.object, mocker.patch, monkeypatch.setattr) and exercises a HAPPY path against it. Kit principle: NEVER mock when a real counterpart exists — backend tests run against the REAL paired Lakebase branch. A mocked row lies about the data (e.g. a MagicMock `due_date` breaks the moment later code reads it), so the test passes while the real path is untested. Rewrite it against the real DB: use the project's db/session/client fixtures, create the rows the test needs, call the real service/route, assert on what the DB holds. The ONE allowed mock is a reject-before-DB spy: a mock asserted NEVER called (assert_not_called / call_count == 0) to prove a refused write never reached the database.",
   "dsn-inline-credentials":
     "a DSN literal in this test carries INLINE credentials (scheme://user:pass@host). Even a deliberately fake example — a postgresql:// URL with a someuser:pw@ credential segment (host dbhost.invalid) — matches the corporate postgres-connection-string secret-scanner and BLOCKS the merge commit on every Databricks machine — not a real leak, but the git hook cannot tell. A config/example DSN needs no credentials for host/port/database assertions: drop them (postgresql://dbhost.invalid:5432/somedb asserts the same host/port/db), or assemble a credentialed DSN from parts at runtime if a test genuinely needs one. Real DB connections come from DATABASE_URL / a fixture, never a source literal.",
   "unpinned-schema-diff-baseline":
@@ -270,6 +280,10 @@ const SMELL_FIX: Record<TestSmellName, string> = {
     "this Playwright e2e computes its EXPECTED value by reading a database OUT-OF-BAND — a child-process shell-out (`execFileSync`/`spawn` of `uv run python` or `psql`) or a direct `pg`/`SessionLocal` client opened inside the spec — instead of the app's own `/api` response. That second connection re-resolves DATABASE_URL from its own env/.env, so it reads a DIFFERENT database than the Playwright webServer backend serves: the UI renders the backend's value and the assertion compares it against an UNRELATED database, so the two counts drift apart (the UI count climbs as the test seeds while the out-of-band count sits frozen — the F6/S2 @T36 integrity-probe class). It is also an out-of-band whole-table read, racy under the full suite. A `whole-table-aggregate` scope/delta repair CANNOT green it — the count is from the wrong DB — so it needs the test RE-AUTHORED, not a surgical repair. Take the expected value from the SAME `/api` response the UI consumes: `const body = await (await page.waitForResponse(r => new URL(r.url()).pathname === '<endpoint>')).json()`, then assert the UI renders ITS value — exactly as the resilient sibling test does. Never open a second DB connection from an e2e test; the backend's own SQL count is a backend integration test's job.",
   "migration-idle-transaction":
     "this migration round-trip test reads through a DB session (a SELECT / .execute / .query — directly or via a read helper like snapshot()) and then runs the slow Alembic DDL (`command.upgrade`/`command.downgrade`, or `alembic upgrade/downgrade`) WITHOUT committing/rolling-back that read first. A non-autocommit session leaves its connection `idle in transaction` across the migration; Postgres' `idle_in_transaction_session_timeout` (the app's runtime safety net) then TERMINATES it, so the next read raises `IdleInTransactionSessionTimeout` — intermittently when the migration is fast, DETERMINISTICALLY when it is slow (full-suite/CI load, or a big DDL). The migration's up/down may be perfectly reversible; the flaw is transaction hygiene. Make it RESILIENT: commit or roll back (or close) the read transaction BEFORE each migration call — e.g. have snapshot() do `rows = session.execute(...).all(); session.rollback(); return rows`, or read each snapshot through a fresh short-lived `with engine.connect() as c:` connection. Never hold a session's read transaction open across a migration. The assertion (data survives the round-trip) is unchanged.",
+  "additive-ops-forbid-constraint-replace":
+    "this ADDITIVE-ONLY migration fitness test applies an allowed-op set to the `op.<name>` calls in migration upgrade bodies, and that set allows creating constraints but NOT `drop_constraint`. That forbids a same-name constraint REPLACE: `op.drop_constraint(\"ck_x\", …)` followed in the same upgrade by `op.create_check_constraint(\"ck_x\", …)`, which widens or re-expresses a constraint with no data loss and is the ONLY way to widen a CHECK in Postgres (no ALTER CHECK). A correct later migration that widens a CHECK then fails it on a correct app (the Action Tracker F5 class). Before the subset check, remove each `drop_constraint(\"<name>\")` that the same upgrade body re-creates under the SAME name (`create_check_constraint` / `create_unique_constraint` / `create_foreign_key` / `create_primary_key`), and keep flagging an UNPAIRED drop.",
+  "query-count-from-clause":
+    "this test asserts a query-COUNT (an N+1 / single-select fitness check) by capturing executed SQL (a `before_cursor_execute` hook or similar) and filtering it with a regex on the FROM clause (`FROM\\s+<table>`). The count is right only while the query happens to be ROOTED at that table: a correct refactor that roots it at the parent and JOINs the table (`SELECT … FROM meetings LEFT OUTER JOIN action_items …`, still ONE statement) makes the filter match ZERO statements, so `count == 1` fails on a correct app (the Action Tracker F3/S1 T71 class). Count statements that REFERENCE the table anywhere, not just after FROM: filter with a word-bounded table match (`re.search(r\"\\baction_items\\b\", statement, re.I)`), or count every SELECT the request issues. The assertion (exactly one statement) is unchanged.",
   "psycopg2-pgcode-attr":
     "this test reads the SQLSTATE off a DB exception via `.pgcode` (e.g. `exc.value.orig.pgcode`) — a psycopg2 attribute — but the scaffold runs psycopg3, where a raised DBAPIError's SQLSTATE is `.sqlstate` and `.pgcode` does NOT exist, so the assertion dies with `AttributeError: '<X>Violation' object has no attribute 'pgcode'` even though the constraint fired correctly. The verify then reads as a FAILURE on a working app (the F6/S1 T12/T18 class). Use the psycopg3 attribute: `exc.value.sqlstate` (preferred) or `exc.value.orig.sqlstate` / `exc.value.diag.sqlstate`; compare it to the SQLSTATE string (e.g. '23505' unique, '23514' check). A surgical attribute swap — no production/driver shim.",
 };
@@ -821,6 +835,13 @@ export function checkTestSmells(args: TestSmellArgs): TestSmellCleanResult {
         }
       }
 
+      // backend-test-mock (Python, scoped): a happy-path unittest.mock stand-in for the repository/session/
+      // service. Only in the caller's scope (this feature's own tests at authoring, the failing test's file at
+      // deploy-verify), so accepted tests elsewhere are never re-failed.
+      if (isPy && args.mockScopeFiles?.includes(rel)) {
+        for (const ln of pyHappyPathMockLines(lines)) push("backend-test-mock", rel, ln, lines[ln - 1] ?? "MagicMock()");
+      }
+
       // vi-mock-tdz: a vi.mock factory closing over a same-file top-level const with
       // no vi.hoisted anywhere in the file. File-level check (once per file).
       if (isJs && body.includes("vi.mock(") && !body.includes("vi.hoisted")) {
@@ -1034,24 +1055,77 @@ export function checkTestSmells(args: TestSmellArgs): TestSmellCleanResult {
       const scansMigrationSources =
         /\b(?:walk_revisions|versions|alembic|migrations)\b/.test(body) &&
         /\.read_text\(|\.read\(|\bopen\(|\.glob\(|\.rglob\(|\.iterdir\(|listdir\(/.test(body);
-      const bareNameFinder = /\bif\s+["'`]\w+["'`]\s+in\s+\w/.test(body);
+      const bareNameFinder = /\bif\s+["'`]\w+["'`]\s+in\s+[\w(]/.test(body);
       const assertsLenOne =
         /\blen\s*\([^\n]*\)\s*==\s*1\b/.test(body) || /assertEqual\s*\(\s*len\s*\([^\n]*\)\s*,\s*1\s*\)/.test(body);
-      // EXEMPT any finder that references the create op at all — as a call `op.create_table(TABLE)`
-      // OR as a string token `"create_table" in src`. The bare `\bcreate_table\b` token (NOT
-      // `create_table\s*\(`) is deliberate: the constant-safe fix keys on the STRING `"create_table"`,
-      // which has no `(` after it, so a `\(`-anchored exemption would FALSE-FLAG the correct fix.
-      const keysOnCreateOp = /\bcreate_table\b/.test(body);
+      // EXEMPT only a finder whose create op is ANCHORED to the object as a CALL pattern
+      // (`create_table\(` / `create_index\(` in a regex, the anchored predicate below). Two independent
+      // substring tokens (`"create_table" in src and "meetings" in src`) are NOT unique: a LATER migration
+      // that creates a DIFFERENT table with an FK to this one (`op.create_table("action_items", …
+      // ForeignKey("meetings.id"))`) contains BOTH tokens, so `len == 1` flips to `2 == 1` on a correct
+      // app (the Action Tracker F1/S3 T9 class). Every alembic create op for a named object is unique
+      // only when the match ties the op to THAT name.
+      const keysOnCreateOp =
+        /\bcreate_(?:table|index|unique_constraint|foreign_key|check_constraint|primary_key|exclude_constraint)\\?\(/.test(body);
       const isSingleHeadCheck = /get_heads\s*\(|\bheads\b|branch_labels/.test(body);
       if (isPy && scansMigrationSources && bareNameFinder && assertsLenOne && !keysOnCreateOp && !isSingleHeadCheck) {
-        const needle = body.match(/\bif\s+["'`](\w+)["'`]\s+in\s+\w/);
+        // Name the OBJECT the finder looks for (the bare literal that is not itself a create-op token).
+        const literals = [...body.matchAll(/["'`](\w+)["'`]\s+in\s+[\w(]/g)].map((m) => m[1]);
+        const target = literals.find((l) => !/^create_\w+$/.test(l)) ?? "<table>";
         push(
           "migration-creator-uniqueness",
           rel,
           1,
           "(file)",
-          `asserts exactly one migration references ${needle ? `'${needle[1]}'` : "a table"} by BARE name (len == 1) – a later additive migration naming the same table breaks it; require BOTH "create_table" AND "${needle ? needle[1] : "<table>"}" in the source (constant-safe; a literal op.create_table("${needle ? needle[1] : "<table>"}") predicate matches ZERO files when the table name is a module constant)`,
+          `locates the migration creating '${target}' by substring match and asserts exactly one (len == 1) – a later migration that names '${target}' (an index, a constraint, or another table's FK to it) also matches and breaks it; anchor the create op to the name: re.search(r"create_table\\(\\s*['\\"]${target}['\\"]", src), or for the constant idiom find NAME = "${target}" then re.search(rf"create_table\\(\\s*{NAME}\\b", src)`,
         );
+      }
+
+      // additive-ops-forbid-constraint-replace (file level, Python): an ADDITIVE-ONLY migration fitness test
+      // that extracts `op.<name>` from upgrade bodies and asserts they are a SUBSET of an allowed-op set which
+      // allows constraint CREATES but not `drop_constraint`. That forbids a same-name constraint REPLACE (the
+      // only way to widen a CHECK in Postgres), so a correct widening migration fails it. Driver-fixable (pair
+      // each drop with its same-name recreate before the subset check): stays on the assess->repair path.
+      {
+        const extractsOps = /op\\\.\(\\w\+\)/.test(body);
+        const allowSet = body.match(/^\s*\w*(?:ALLOWED|ADDITIVE|PERMITTED)\w*\s*=\s*\{([^}]*)\}/m);
+        const subsetAssert = /<=\s*\w*(?:ALLOWED|ADDITIVE|PERMITTED)|\.issubset\(/.test(body);
+        if (isPy && extractsOps && allowSet && subsetAssert) {
+          const members = allowSet[1];
+          const allowsConstraintCreate = /["'](?:create_check_constraint|create_unique_constraint|create_foreign_key|create_primary_key)["']/.test(members);
+          const allowsDrop = /["']drop_constraint["']/.test(members);
+          const pairsReplace = /drop_constraint[\s\S]{0,400}create_\w*constraint|create_\w*constraint[\s\S]{0,400}drop_constraint/.test(body.replace(members, ""));
+          if (allowsConstraintCreate && !allowsDrop && !pairsReplace) {
+            push(
+              "additive-ops-forbid-constraint-replace",
+              rel,
+              1,
+              "(file)",
+              "an additive-only allowed-op set allows constraint creates but not drop_constraint, so a same-name constraint REPLACE (drop + recreate, the only way to widen a CHECK) fails it; pair each drop_constraint with its same-name recreate before the subset check",
+            );
+          }
+        }
+      }
+
+      // query-count-from-clause (file level, Python): a query-COUNT fitness test (N+1 / single-select)
+      // that captures executed SQL and filters it by a regex on the FROM clause (`FROM\s+<table>`). A
+      // correct refactor rooting the query at a parent table with a JOIN keeps ONE statement but matches
+      // ZERO, so `count == 1` fails on a correct app. Requires: a statement-capture hook, a FROM-clause
+      // regex, and a count assertion. Driver-fixable (widen the filter to reference the table anywhere),
+      // so it stays on the assess->repair path, NOT in AUTHOR_LAYER_TEST_SMELLS.
+      {
+        const capturesStatements = /before_cursor_execute|after_cursor_execute/.test(body);
+        const fromClauseFilter = body.match(/FROM\\s[+*]\s*(\w+)/);
+        const assertsCount = /\bassert\s+(?:len\s*\(|\w+\s*\()[^\n]*\)\s*==\s*\d+/.test(body);
+        if (isPy && capturesStatements && fromClauseFilter && assertsCount) {
+          push(
+            "query-count-from-clause",
+            rel,
+            1,
+            "(file)",
+            `counts executed SQL statements filtered by FROM ${fromClauseFilter[1]} – a correct query rooted at a parent table that JOINs ${fromClauseFilter[1]} is still one statement but matches zero; match ${fromClauseFilter[1]} anywhere in the statement (word-bounded) instead`,
+          );
+        }
       }
 
       // unpinned-schema-diff-baseline (file level): a verify/build test that shells out to the
@@ -1124,4 +1198,52 @@ export function checkTestSmells(args: TestSmellArgs): TestSmellCleanResult {
     `The APP code is not the defect – do NOT route a Driver code repair; the test's AUTHOR fixes these in the test ` +
     `(a flaky strict-mode collision / TDZ / unsatisfiable table ref cannot be greened by changing the app):\n${list}`;
   return { clean: false, violations: effective, remediation };
+}
+
+const PY_MOCK_RE = /\b(?:MagicMock|AsyncMock|Mock|create_autospec)\(|\bpatch(?:\.object)?\(|\bmocker\.patch|\bmonkeypatch\.setattr\(/;
+const PY_NEVER_CALLED_RE = /assert_not_called\(|assert_not_awaited\(|\.call_count\s*==\s*0\b|\.called\s+is\s+False|assert\s+not\s+[\w.]+\.called\b/;
+const PY_STUB_RE = /\b(?:return_value|side_effect)\s*=/;
+
+/** Lines (1-based) of unittest.mock stand-ins that are NOT reject-before-DB spies. A spy function asserts
+ *  its mock was never called and never stubs a return value / side effect. A TEST function's own mock is
+ *  judged by that test; a HELPER's mock (a shared factory like `_svc()`) is flagged only when some test that
+ *  calls the helper is not spy-only, so a helper shared by spy tests stays allowed. Functions split at
+ *  top-level `def`/`class`/decorator lines. Exported for tests. */
+export function pyHappyPathMockLines(lines: string[]): number[] {
+  const fns: { name: string; from: number; body: string[] }[] = [];
+  const starts: number[] = [];
+  lines.forEach((l, i) => {
+    if (/^(?:async\s+)?def\s/.test(l)) starts.push(i);
+  });
+  for (let k = 0; k < starts.length; k++) {
+    const from = starts[k];
+    let to = k + 1 < starts.length ? starts[k + 1] : lines.length;
+    for (let i = from + 1; i < to; i++) {
+      if (/^(?:class\s|@)/.test(lines[i])) {
+        to = i;
+        break;
+      }
+    }
+    const name = /^(?:async\s+)?def\s+(\w+)/.exec(lines[from])?.[1] ?? "";
+    fns.push({ name, from, body: lines.slice(from, to) });
+  }
+  const firstMock = (body: string[]): number => body.findIndex((l) => PY_MOCK_RE.test(l) && !/^\s*#/.test(l));
+  const spyOnly = (body: string[]): boolean => {
+    const text = body.join("\n");
+    return PY_NEVER_CALLED_RE.test(text) && !PY_STUB_RE.test(text);
+  };
+  const tests = fns.filter((f) => f.name.startsWith("test_"));
+  const out: number[] = [];
+  for (const f of fns) {
+    const m = firstMock(f.body);
+    if (m < 0) continue;
+    if (f.name.startsWith("test_")) {
+      if (!spyOnly(f.body)) out.push(f.from + m + 1);
+      continue;
+    }
+    const call = new RegExp(`\\b${f.name}\\(`);
+    const callers = tests.filter((t) => call.test(t.body.join("\n")));
+    if (callers.some((t) => !spyOnly(t.body))) out.push(f.from + m + 1);
+  }
+  return out;
 }

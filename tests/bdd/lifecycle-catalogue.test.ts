@@ -13,9 +13,12 @@ import {
   resolveLifecycleKind,
   catalogueLifecycleDeps,
   removeProject,
+  scaffoldHandleFromProjectDir,
   type RemoveProjectEffects,
 } from "../../consort/orchestrator/provisioning/lifecycle-catalogue";
 import { readEscalations } from "../../consort/gates/escalation";
+import { execFileSync } from "child_process";
+import { laneRootDir } from "../../consort/experiment/lane-root";
 
 let root: string;
 beforeEach(() => {
@@ -190,5 +193,47 @@ describe("lifecycle-catalogue", () => {
     const r = await catalogueLifecycleDeps.run({ kind: "inject-escalation", config: {} }, { workspaceDir: root });
     expect(r.ok).toBe(false);
     expect(r.error).toMatch(/source|reason/i);
+  });
+});
+
+describe("lakebase-remove-project: handle derived from the project dir", () => {
+  function scaffold(name: string): string {
+    const dir = join(root, name);
+    mkdirSync(join(dir, ".lakebase"), { recursive: true });
+    writeFileSync(join(dir, ".env"), "LAKEBASE_PROJECT_ID=" + name + "\nDATABRICKS_HOST=https://h.example\n");
+    execFileSync("git", ["init", "-q", dir]);
+    execFileSync("git", ["-C", dir, "remote", "add", "origin", `https://github.com/owner/${name}.git`]);
+    return dir;
+  }
+
+  it("reads the Lakebase id + host from .env, the repo from origin, and the runner from the probe", () => {
+    const dir = scaffold("demo-app");
+    expect(scaffoldHandleFromProjectDir(dir, (n) => n === "demo-app")).toEqual({
+      projectDir: dir,
+      projectName: "demo-app",
+      lakebaseProjectId: "demo-app",
+      databricksHost: "https://h.example",
+      githubRepoFullName: "owner/demo-app",
+      runnerRegistered: true,
+    });
+  });
+
+  it("tears down runner -> repo -> Lakebase, then removes the dir AND its lane worktrees", async () => {
+    const dir = scaffold("demo-lanes");
+    const lanes = laneRootDir(dir);
+    writeFileSync(join(lanes, "marker"), "x");
+    const calls: string[] = [];
+    const fx: RemoveProjectEffects = {
+      stopRunner: () => void calls.push("stopRunner"),
+      removeRunner: async () => void calls.push("removeRunner"),
+      deleteGithubRepo: (r) => void calls.push(`repo:${r}`),
+      deleteLakebaseProject: async (a) => void calls.push(`lakebase:${a.projectId}`),
+    };
+    const handle = scaffoldHandleFromProjectDir(dir, () => true);
+    const r = await removeProject({}, { workspaceDir: dir, setupHandle: { ...handle } }, fx);
+    expect(r).toEqual({ ok: true });
+    expect(calls).toEqual(["stopRunner", "removeRunner", "repo:owner/demo-lanes", "lakebase:demo-lanes"]);
+    expect(existsSync(dir)).toBe(false);
+    expect(existsSync(join(lanes, "marker"))).toBe(false);
   });
 });

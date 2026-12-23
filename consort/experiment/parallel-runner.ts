@@ -42,6 +42,15 @@ export interface RunExperimentsArgs<T> {
   concurrency: number;
   /** Async runner for one experiment. Errors are caught and reported. */
   runner: (input: ExperimentRunInput) => Promise<T>;
+  /**
+   * Stop scheduling the moment one experiment FAILS. Queued (not-yet-started)
+   * experiments are drained so no further one starts; already in-flight ones run
+   * to completion and are still recorded. Default false (failure-isolated: a
+   * parallel fan-out drains the whole queue). A SERIAL (cap 1) sprint sets this
+   * so a feature error HALTS the sprint instead of advancing to the next feature
+   * (the human must resolve it – Raise to HITL), never silently blowing past it.
+   */
+  stopOnFailure?: boolean;
 }
 
 export interface RunExperimentsResult<T> {
@@ -89,6 +98,11 @@ export async function runExperimentsInParallel<T>(
           },
           duration_ms: Date.now() - expStart,
         });
+        // Serial halt: drain the queue so no FURTHER experiment starts after a
+        // failure (in-flight ones still finish + record). This is what makes a
+        // cap-1 sprint STOP on a feature error and Raise to HITL rather than
+        // advance to the next feature.
+        if (args.stopOnFailure) queue.length = 0;
       } finally {
         inFlight--;
       }

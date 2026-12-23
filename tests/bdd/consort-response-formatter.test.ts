@@ -617,3 +617,25 @@ describe("test-strategist self-check runs the pre-reflect conformance suite (shi
     expect(res.violations.some((v) => /conformance/.test(v.problem))).toBe(true);
   });
 });
+
+describe("response-formatter: architect-reviewer enforces the spec gate's requires_e2e condition in-turn", () => {
+  // The action-tracker F4/S4: the story set requires_e2e:true, the architect tagged every AC API, the
+  // self-check passed, and only the spec gate refused the story after the whole design lane had run.
+  const storyJsonPath = () => join(acsDir(), "..", "story.json");
+  const notes = { architectural_notes: "realized through EP4 and the action_edits table" };
+
+  it("FLAGS a requires_e2e story whose ACs are all backend", () => {
+    writeJson(storyJsonPath(), { id: S, requires_e2e: true });
+    writeAc("AC1-edit-recorded", { layer: "API", ...notes });
+    const r = formatRoleResponse({ role: "architect-reviewer", consortDir: tdd, featureId: F, story: S });
+    expect(r.violations.some((v) => /requires_e2e:true but no acceptance criterion is tagged layer:"E2E"/.test(v.problem))).toBe(true);
+  });
+
+  it("PASSES once an AC is tagged E2E", () => {
+    writeJson(storyJsonPath(), { id: S, requires_e2e: true });
+    writeAc("AC1-edit-recorded", { layer: "API", ...notes });
+    writeAc("AC2-edit-shows-in-history", { layer: "E2E", ...notes });
+    const r = formatRoleResponse({ role: "architect-reviewer", consortDir: tdd, featureId: F, story: S });
+    expect(r.violations.some((v) => /requires_e2e/.test(v.problem))).toBe(false);
+  });
+});

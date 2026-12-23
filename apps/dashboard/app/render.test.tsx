@@ -284,7 +284,7 @@ describe("render — LaneGraph", () => {
     expect(build).toContain("in progress");
     expect(build).not.toContain("complete");
     // ...and while it's in progress the ratio is actionable, so it stays.
-    expect(build).toContain("1/6 steps");
+    expect(build).toContain("1/7 steps");
   });
 
   it("renders every lane even when laneCurrent names an unknown one", () => {
@@ -331,7 +331,7 @@ describe("render — LaneGraph", () => {
       <LaneGraph state={withTopology({ passedNodes: [], activeNode: null, laneCurrent: null })} />,
     );
     expect(markup).toContain("5/7 steps"); // design: 7 lightable (d-gate + d-hil excluded; d-breakdown + the per-story d-ux-ia aren't lit by this old-corpus fixture), 5 lit
-    expect(markup).toContain("5/6 steps"); // build: 6 lightable (verify folded into green, assess into review; b-hil + b-accept excluded); lit 5
+    expect(markup).toContain("5/7 steps"); // build: 7 lightable (verify folded into green, assess + rebase into review, b-rebase its driver box; b-hil + b-accept excluded); lit 5
     // Plan reads 2/5: p-intake, p-ux-establish, p-propose, p-size, p-req (the PO authoring turn) — the
     // Backlog gate is excluded (human gate), and breakdown is now a DESIGN-lane step (d-breakdown), not
     // plan. This pre-p-intake render-state snapshot lit only p-propose + p-size.
@@ -446,10 +446,20 @@ describe("render — LaneGraph", () => {
     // visually distinct (dashed + amber + labelled) or the cycle reads as linear. (The repair/perm
     // → GREEN re-verify risers were intentionally dropped, so their label no longer appears.)
     const markup = renderToStaticMarkup(<LaneGraph state={state} />);
-    expect(markup).toContain("verify fails");
+    // Build: the Navigator's yellow branch arms to the inline repair / permissive-green boxes.
     expect(markup).toContain("regression");
     expect(markup).toContain("supersession");
-    expect(markup).toContain("genuine"); // assess → raise-to-HIL
+    // Deploy: the self-heal (Assess-deploy / Scope-deploy) collapses into the Verify / Deploy boxes,
+    // leaving ONE yellow dashed recovery loop, verify -> deploy "re-deploy".
+    expect(markup).toContain("re-deploy");
+    // The assess → raise-to-HIL "genuine" edge is no longer drawn: a raise-to-HIL is not a box/edge in
+    // the lane, it flashes the SOURCE step (b-review) red + the orchestrator shows the notes.
+    expect(markup).not.toContain("genuine");
+    // The deploy self-heal boxes collapsed, so their old "verify fails" / "Assess-deploy" / "Scope-deploy"
+    // boxes + edge labels are gone.
+    expect(markup).not.toContain("verify fails");
+    expect(markup).not.toContain("Assess-deploy");
+    expect(markup).not.toContain("Scope-deploy");
   });
 
   it("a new build loop at b-red glows ONLY b-red — the later steps stay base (no stale glow)", () => {
@@ -472,7 +482,7 @@ describe("render — LaneGraph", () => {
     // Only b-red glows (current); the later steps are base, never the prior loop's lit result.
     expect(markup).toContain("write failing test (RED) · current"); // b-red is the locus
     expect(markup).toContain("minimal honest code + verify (GREEN) · idle"); // b-green base
-    expect(markup).toContain("review / assess · idle"); // b-review base
+    expect(markup).toContain("review / assess / rebase · idle"); // b-review base
     expect(markup).toContain("refactor (structure) · idle"); // b-refactor base
     expect(markup).not.toContain("minimal honest code + verify (GREEN) · current");
   });
@@ -1108,5 +1118,17 @@ describe("render — FeatureStatusSection (left-pane status rollup)", () => {
     const empty: DashboardState = { ...state, features: [{ id: "F1", done: false, active: false }], stories: [] };
     const m = renderToStaticMarkup(<FeatureStatusSection state={empty} pinned={null} onPin={() => {}} openStory={null} onOpenStory={() => {}} />);
     expect(m).toContain("No feature complete or underway yet.");
+  });
+});
+
+describe("BUILD lane layout: every drawn step has its own slot", () => {
+  it("each non-escalation build step is placed in BUILD_LANE_GRID at a distinct column", async () => {
+    // Adding b-rebase without a slot made it fall back to [0,0] and draw ON TOP of the Navigator's RED box.
+    const { BUILD_LANE_GRID } = await import("./LaneGraph");
+    const { WORKFLOW } = await import("@/lib/topology");
+    const drawn = WORKFLOW.lanes.build.steps.filter((s) => !s.escalation).map((s) => s.id);
+    for (const id of drawn) expect(BUILD_LANE_GRID[id], `${id} has a slot`).toBeDefined();
+    const cols = drawn.map((id) => BUILD_LANE_GRID[id][1]);
+    expect(new Set(cols).size).toBe(cols.length);
   });
 });

@@ -79,6 +79,19 @@ describe("reopenStoryForRedesign", () => {
     expect(res.cleared.some((c) => c.includes("green-failure.json"))).toBe(true);
   });
 
+  it("clears the story's WHOLE build-cycle record (backed up), so a re-designed story's RED is never skipped", () => {
+    // Action Tracker F7/S2: stale cycle records from an earlier build attempt survived a rollback, so the
+    // drive read the re-authored tests (same T-ids) as written and the Driver greened a story whose RED
+    // test file did not exist. Build progress DERIVES from these records; a reopen must clear them.
+    write(`features/${F}/stories/${S}/story.json`, { id: S, asA: "op", iWantTo: "x", soThat: "y", acs: ["AC1-a"] });
+    write(`features/${F}/stories/${S}/acs/AC1-a.json`, { id: "AC1-a", given: "g", when: "w", then: "t" });
+    write(`cycles/${F}/${S}/AC1-a/cycle-001.json`, { ac_id: "AC1-a", test_ids: ["T1"], red_at: "2026-12-17T00:00:00Z", green_at: "2026-12-17T00:01:00Z" });
+    const res = reopenStoryForRedesign(tdd, F, S, { now: () => new Date("2026-12-17T01:00:00Z") });
+    expect(existsSync(join(tdd, `cycles/${F}/${S}`)), "the story's cycle records are gone").toBe(false);
+    expect(existsSync(join(res.backupDir, "cycles/AC1-a/cycle-001.json")), "backed up first").toBe(true);
+    expect(res.cleared.some((c) => c.includes("build-cycle records"))).toBe(true);
+  });
+
   describe("reopenStoryFromRole (scoped — the proportionate go-back)", () => {
     // A fully-designed + built + accepted story: the case where a build failure turns out to be an
     // upstream DESIGN defect (a flaky/mis-calibrated test) and only a slice must be re-authored.

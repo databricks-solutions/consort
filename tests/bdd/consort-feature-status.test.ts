@@ -455,7 +455,9 @@ describe("feature-status reconciles with the per-story pipeline (FEIP-8016)", ()
 // SCM workflow-state, not the raw gates.json approval bit). feature-status must
 // consume the SAME reconciliation (readDriveContext) so the two surfaces agree.
 describe("feature-status reconciles deploy/promote with the drive engine (Finding 13)", () => {
-  function stageMergedFeature(): { proj: string; consortDir: string } {
+  // `schemaConfirmed` (default true): a COMPLETE promotion records migrate_completed_at. false = a HALF-DONE
+  // promotion (git merged, parent schema never confirmed), which is NOT shipped.
+  function stageMergedFeature(schemaConfirmed = true): { proj: string; consortDir: string } {
     const proj = mkdtempSync(join(tmpdir(), "tdd-fs-merged-"));
     const consortDir = join(proj, ".sftdd");
     mkdirSync(join(consortDir, "features", FEATURE_ID), { recursive: true });
@@ -511,6 +513,7 @@ describe("feature-status reconciles deploy/promote with the drive engine (Findin
         ci_run_url: "https://github.com/x/y/actions/runs/1",
         ci_green_at: "2026-07-16T00:02:00Z",
         merged_at: "2026-07-16T00:03:00Z",
+        ...(schemaConfirmed ? { migrate_completed_at: "2026-07-16T00:04:00Z" } : {}),
       }) + "\n",
     );
     return { proj, consortDir };
@@ -523,6 +526,16 @@ describe("feature-status reconciles deploy/promote with the drive engine (Findin
       expect(s.progression).not.toBeNull();
       expect(s.progression!.deploy_done).toBe(true);
       expect(s.progression!.promote_done).toBe(true);
+    } finally {
+      rmSync(proj, { recursive: true, force: true });
+    }
+  });
+
+  it("a HALF-DONE promotion (git merged, parent schema never confirmed) is NOT promote_done", () => {
+    const { proj, consortDir } = stageMergedFeature(false);
+    try {
+      const s = getFeatureStatus(consortDir, FEATURE_ID, proj);
+      expect(s.progression!.promote_done).toBe(false);
     } finally {
       rmSync(proj, { recursive: true, force: true });
     }

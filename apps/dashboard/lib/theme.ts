@@ -72,13 +72,16 @@ export const status = {
   goodTint: "rgba(16,185,129,0.10)",
   goodTintSoft: "rgba(16,185,129,0.08)",
 
-  critical: "#EF4444",
-  criticalText: "#DC2626",
-  criticalTextDeep: "#B91C1C",
-  criticalSoft: "#FECACA",
-  criticalTint: "rgba(239,68,68,0.12)",
-  criticalTintSoft: "rgba(239, 68, 68, 0.08)",
-  criticalTintFaint: "rgba(239,68,68,0.03)",
+  // A deep, pure alarm red for HIL / escalation. Chosen to be UNMISTAKABLY red and NOT confusable with
+  // the warm role hues it sits beside: navigator orange (#FF7033, high green) and ux-designer pink
+  // (#EC4899, high blue). This red has LOW green AND LOW blue, so it reads as neither orange nor pink.
+  critical: "#C1121F",
+  criticalText: "#B00017",
+  criticalTextDeep: "#8A0010",
+  criticalSoft: "#F7CBCF",
+  criticalTint: "rgba(193,18,31,0.12)",
+  criticalTintSoft: "rgba(193,18,31,0.08)",
+  criticalTintFaint: "rgba(193,18,31,0.03)",
 
   warning: "#F59E0B",
   warningAmber: "#FBBF24", // pending gate chip
@@ -193,13 +196,15 @@ export const statusDark: Tokens<typeof status> = {
   goodTint: "rgba(12,163,12,0.20)",
   goodTintSoft: "rgba(12,163,12,0.12)",
 
-  critical: "#d03b3b", // --critical
-  criticalText: "#F87171",
-  criticalTextDeep: "#FCA5A5",
-  criticalSoft: "rgba(208,59,59,0.32)",
-  criticalTint: "rgba(208,59,59,0.20)",
-  criticalTintSoft: "rgba(208,59,59,0.12)",
-  criticalTintFaint: "rgba(208,59,59,0.06)",
+  // A bright, PURE alarm red for HIL / escalation on dark – low green + low blue so it is NOT confused
+  // with the dark navigator orange (#d95926) or ux-designer pink (#d55181) it sits beside.
+  critical: "#FF2B2B", // --critical
+  criticalText: "#FF5252",
+  criticalTextDeep: "#FF8A8A",
+  criticalSoft: "rgba(255,43,43,0.32)",
+  criticalTint: "rgba(255,43,43,0.20)",
+  criticalTintSoft: "rgba(255,43,43,0.12)",
+  criticalTintFaint: "rgba(255,43,43,0.06)",
 
   warning: "#fab219", // --warning
   warningAmber: "#FBBF24",

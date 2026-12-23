@@ -1,5 +1,5 @@
 // Pure arg parsing + the required-argument CONTRACT for the experiment CLI
-// (consort-experiment cut|merge|discard). Lives in its own module (not the
+// (consort-experiment cut|merge|discard|reopen). Lives in its own module (not the
 // .cli entrypoint, which self-executes main() on import) so BOTH the CLI and the
 // orchestrator-glue contract test import the SAME parser + validator. A driver
 // command missing a required flag fails validateExperimentArgs in a hermetic
@@ -20,6 +20,8 @@ export interface ExperimentArgs {
   reason?: string;
   at?: string;
   revise?: boolean;
+  /** reopen: the design role the Navigator's spec-defect names (default test-strategist). */
+  fromRole?: string;
   /** cut: re-fork a pre-existing paired branch of the same name (drop-then-fork),
    *  for a clean re-cut after a discarded experiment (Finding 27). */
   resetStaleBranch?: boolean;
@@ -45,6 +47,7 @@ export function parseExperimentArgs(argv: string[]): ExperimentArgs {
     else if (a === "--reason") out.reason = argv[++i];
     else if (a === "--at") out.at = argv[++i];
     else if (a === "--revise") out.revise = true;
+    else if (a === "--from") out.fromRole = argv[++i];
     else if (a === "--reset-stale-branch") out.resetStaleBranch = true;
     else if (a === "--project-dir") out.projectDir = argv[++i];
     else if (a === "--tdd-dir") out.consortDir = argv[++i];
@@ -73,6 +76,9 @@ export function validateExperimentArgs(args: ExperimentArgs): string | null {
     case "discard":
       if (!args.approver) return "discard needs --approver";
       if (!args.reason) return "discard needs --reason";
+      return null;
+    case "reopen":
+      if (!args.featureBranch) return "reopen needs --feature-branch";
       return null;
     default:
       return `unknown subcommand: ${args.cmd}`;

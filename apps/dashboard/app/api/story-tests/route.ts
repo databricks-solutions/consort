@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveSource } from "@/lib/sources";
+import { ReplaySource } from "@/lib/sources/replay";
+import { readLaneManifest } from "@/lib/consort";
 import type { SourceMode } from "@/lib/source";
 
 export const dynamic = "force-dynamic";
@@ -7,6 +9,10 @@ export const revalidate = 0;
 
 // GET /api/story-tests?feature=<F>&story=<S>            → the tests the navigator authored for a
 // GET /api/story-tests?feature=<F>&story=<S>&mode=live    story, with each item's current status.
+// GET /api/story-tests?...&lane=<featureId>             → read from that parallel LANE's mirrored corpus
+//   (`.consort/lanes/<slug>/recorded-artifacts/`) instead of the main project, so a sprint story whose
+//   build runs in a lane shows ITS OWN authored tests (the main project has none). The recordDir comes
+//   from the trusted lane manifest (never the query), so `lane` cannot traverse the filesystem.
 //
 // The data behind the per-story test lightbox. The navigator's authored test-list already lives on
 // disk at `.consort/features/<F>/stories/<S>/test-list-per-story.json` with a per-item `status`
@@ -31,7 +37,16 @@ export async function GET(req: NextRequest) {
     const requested: SourceMode | undefined =
       modeParam === "live" || modeParam === "replay" ? modeParam : undefined;
 
-    const { source } = resolveSource(requested);
+    // `?lane=<featureId>` reads from that parallel lane's mirrored corpus (a ReplaySource over
+    // `.consort/lanes/<slug>`, whose stepOutputContent resolves under `recorded-artifacts/`), so a
+    // sprint story built in a lane shows its own authored tests. The path is the trusted manifest's, so
+    // an unknown lane id simply falls through to the main source.
+    const laneId = req.nextUrl.searchParams.get("lane");
+    let source = resolveSource(requested).source;
+    if (laneId) {
+      const lane = readLaneManifest()?.lanes.find((l) => l.featureId === laneId);
+      if (lane) source = new ReplaySource(lane.recordDir, /* volatile */ true);
+    }
 
     // The paths are `.consort/`-relative (artifactAtHead / stepOutputContent both resolve under the
     // project's `.consort/` dir and drop the prefix), never project-root-relative.

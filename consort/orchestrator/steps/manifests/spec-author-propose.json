@@ -5,7 +5,9 @@
   "match": { "kind": "invoke-role", "role": "spec-author", "mode": "propose" },
   "inputs": [
     { "id": "product-overview", "source": "feature:product-overview.md", "description": "The PO's product overview , the framing the candidate features are proposed from (product-overview.md)." },
-    { "id": "nfrs", "source": "feature:nfrs.md", "description": "The PO's non-functional requirements the proposal accounts for (nfrs.md)." }
+    { "id": "nfrs", "source": "feature:nfrs.md", "description": "The PO's non-functional requirements the proposal accounts for (nfrs.md)." },
+    { "id": "answers", "source": "feature:intake/answers.md", "optional": true, "description": "The human's intake answers. OPTIONAL: when they declare feature ids (e.g. a `### F3-status` heading in the backlog section), the proposal uses exactly those ids for the matching candidates." },
+    { "id": "carry-forward", "source": "feature:planning/carry-forward.md", "optional": true, "description": "Downstream findings against ACCEPTED work (tests deprecated in favour of a later story). OPTIONAL: when present, each finding is folded into the next relevant candidate feature, or a hardening feature is proposed for it." }
   ],
   "outputs": [
     { "id": "feature-proposals", "filename": "planning/feature-proposals.md", "channel": "artifact", "validator": "nonEmptyFile", "description": "The sprint's candidate features, one per section, for the Architect to size + the PO to commit. The post-turn verify-artifact asserts planning/feature-proposals.md exists. Sprint-scoped, so NO reconcile (writes no feature artifact)." }

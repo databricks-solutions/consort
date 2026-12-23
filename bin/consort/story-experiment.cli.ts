@@ -7,6 +7,7 @@
 //   consort-experiment cut      --feature F --story S --slug X --branch B --parent FB --instance I [--ttl T] [--reset-stale-branch] [--project-dir P] [--tdd-dir D]
 //   consort-experiment merge    --feature F --story S --slug X --experiment-branch B --feature-branch FB --instance I --approver A [--at ISO] [--project-dir P] [--tdd-dir D]
 //   consort-experiment discard  --feature F --story S --slug X --instance I --approver A --reason R [--revise] [--at ISO] [--tdd-dir D]
+//   consort-experiment reopen   --feature F --story S --slug X --instance I --feature-branch FB [--from ROLE] [--reason R] [--project-dir P] [--tdd-dir D]
 //
 // cut  : fork the paired Lakebase branch off the feature branch + record the
 //        pipeline experiment ref (the build lane then builds on it).
@@ -17,6 +18,9 @@
 // discard: PO reject. tear down the experiment (no trace) and record
 //        discardStory (out of sprint), or reviseStory with --revise (back to
 //        designing).
+// reopen: the build lane's spec-defect go-back (spec-defect-reopen.ts). Commit the experiment's
+//        pending code, check out the feature branch, tear the experiment down, and reopen the
+//        story from the design role the Navigator named, carrying its remedy as the brief.
 //
 // Exit: 0 ok; 2 bad args; 1 op failure.
 
@@ -34,6 +38,7 @@ import { resetStoryBuildState } from "../../consort/pipeline/cycle-record";
 import { storyDesignFingerprint } from "../../consort/pipeline/design-fingerprint.js";
 import { parseExperimentArgs, validateExperimentArgs } from "../../consort/experiment/experiment-args";
 import { emitAgentLogEvent } from "../../consort/logging/agent-log";
+import { reopenStoryForSpecDefect } from "../../consort/experiment/spec-defect-reopen.js";
 
 /** Best-effort experiment-lifecycle event to the central log. The discard/revise
  *  verbs have no deterministic driver action (they are HIL acceptance decisions
@@ -50,10 +55,11 @@ function logExperimentEvent(consortDir: string, event: "experiment.discarded" | 
 function usage(msg: string): number {
   process.stderr.write(
     `${msg}\n` +
-      `Usage: consort-experiment <cut|merge|discard> --feature <F> --story <S> --slug <X> --instance <I> [--tdd-dir <D>]\n` +
+      `Usage: consort-experiment <cut|merge|discard|reopen> --feature <F> --story <S> --slug <X> --instance <I> [--tdd-dir <D>]\n` +
       `  cut needs --branch <B> --parent <FB> [--ttl <T>] [--reset-stale-branch] [--project-dir <P>]\n` +
       `  merge needs --experiment-branch <B> --feature-branch <FB> --approver <A> [--at <ISO>] [--project-dir <P>]\n` +
-      `  discard needs --approver <A> --reason <R> [--revise] [--at <ISO>]\n`,
+      `  discard needs --approver <A> --reason <R> [--revise] [--at <ISO>]\n` +
+      `  reopen needs --feature-branch <FB> [--from <role>] [--reason <R>] [--project-dir <P>]\n`,
   );
   return 2;
 }
@@ -123,6 +129,22 @@ async function main(): Promise<number> {
         realExperimentOps,
       );
       process.stdout.write(`merged ${slug} into ${args.featureBranch}; story ${story} accepted + done\n`);
+      return 0;
+    }
+    case "reopen": {
+      const r = await reopenStoryForSpecDefect({
+        consortDir,
+        projectDir,
+        featureId: feature,
+        storyId: story,
+        experimentSlug: slug,
+        instance,
+        featureBranch: args.featureBranch as string,
+        fromRole: args.fromRole,
+        reason: args.reason,
+      });
+      logExperimentEvent(consortDir, "experiment.revised", story, args.reason ?? `spec-defect reopen from ${r.role}`);
+      process.stdout.write(`spec-defect reopen ${r.count} for ${story}: experiment ${slug} torn down; story reopened from ${r.role} -> designing\n`);
       return 0;
     }
     case "discard": {

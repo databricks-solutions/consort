@@ -188,9 +188,14 @@ export function locusFocus(v: FoldView): Focus {
 /** Build the deriver's `FoldView` from the full dashboard state — the ONE place the mapping lives, so
  *  the card graph and the lifecycle spine fold identically. */
 export function foldViewOf(state: DashboardState): FoldView {
+  // A DIVERGENT pin (`pinnedFeature` is non-null only when the board is filtered to a feature the run is
+  // NOT on) has no live step of its own: the run's running step (`laneCurrent`, a step `focus`) belongs to
+  // the feature the run IS on. Lighting it here glowed another feature's agent on this board (a shipped
+  // F1 row flashing F2's driver repair). Gate/escalation loci are scoped to the pinned feature and stay.
+  const divergentPin = state.pinnedFeature != null;
   return {
-    focus: state.focus,
-    liveStep: state.topology.laneCurrent?.step ?? null,
+    focus: divergentPin && state.focus.kind === "step" ? { kind: "idle" } : state.focus,
+    liveStep: divergentPin ? null : state.topology.laneCurrent?.step ?? null,
     reachedThisPass: new Set(state.topology.reachedThisPass),
     // The locus must use the PLAYHEAD's approvals (slice-scoped `approvedGatesAtPlayhead`), not the
     // run's — so a scrubbed view lights the gate AT the playhead, not the run's furthest-approved (the

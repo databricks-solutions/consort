@@ -8,7 +8,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { testlistConformanceReason, recordTestListGate, invariantOwnerStories } from "../../consort/smells/testlist-conformance.js";
-import { checkTestlistEndpointCoherence, checkTestlistE2eSpecSuffix, checkTestlistComponentScenarioFile, checkTestlistMigrationRevision, checkSchemaDiffCrossStoryColumns, checkSchemaDiffCrossStoryColumnsInAcs } from "../../consort/orchestrator/validators/conformance/artifact-conformance.js";
+import { checkTestlistE2eAmbientSeed, checkTestlistEndpointCoherence, checkTestlistE2eSpecSuffix, checkTestlistComponentScenarioFile, checkTestlistMigrationRevision, checkSchemaDiffCrossStoryColumns, checkSchemaDiffCrossStoryColumnsInAcs } from "../../consort/orchestrator/validators/conformance/artifact-conformance.js";
 import { readSmellsLog } from "../../consort/smells/smells.js";
 
 const F = "F1";
@@ -677,5 +677,114 @@ describe("invariantOwnerStories: write-path owner EXCLUDES the invariant's own c
     // Even with write-path ON and S1 referencing the table, the schema-change anchor wins → S2.
     expect(invariantOwnerStories(dir, F, undefined, { writePath: true }).get("PI29-reconcile-atomic")).toBe("S2");
     expect(invariantOwnerStories(dir, F).get("PI29-reconcile-atomic")).toBe("S2"); // per-story too
+  });
+});
+
+describe("per-story shape: a later story's migration_reversible invariant is graded at THAT story's gate (F1/S2 PI5)", () => {
+  /** F1 shape: S1 creates `meetings`, S2's alter_column relaxes meeting_date; PI5 is about S2's migration. */
+  function seedPi5(linked: boolean, t42Description: string): string {
+    const consortDir = fs.mkdtempSync(path.join(os.tmpdir(), "testlist-pi5-"));
+    tmpDirs.push(consortDir);
+    const fdir = path.join(consortDir, "features", F);
+    for (const s of ["S1-create", "S2-list"]) fs.mkdirSync(path.join(fdir, "stories", s, "acs"), { recursive: true });
+    fs.writeFileSync(path.join(fdir, "stories", "S2-list", "acs", "AC1-listed.json"), JSON.stringify({ id: "AC1-listed", layer: "API" }));
+    fs.writeFileSync(
+      path.join(fdir, "architecture.json"),
+      JSON.stringify({
+        feature_id: F,
+        service_backed: true,
+        persistence_invariants: [{ id: "PI5-date-nullable", type: "migration_reversible", table: "meetings", brief: "S2 alter round-trips" }],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(fdir, "db-design.json"),
+      JSON.stringify({
+        feature_id: F,
+        tables: [{ name: "meetings", columns: [{ name: "id", type: "uuid" }] }],
+        schema_changes: [
+          { id: "SC1-create-meetings", story_id: "S1-create", kind: "create_table", table: "meetings", detail: "create" },
+          {
+            id: "SC2-relax-date",
+            story_id: "S2-list",
+            kind: "alter_column",
+            table: "meetings",
+            detail: "drop not null",
+            ...(linked ? { realizes_invariants: ["PI5-date-nullable"] } : {}),
+          },
+        ],
+        realizes_invariants: ["PI5-date-nullable"],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(fdir, "stories", "S2-list", "test-list-per-story.json"),
+      JSON.stringify({
+        feature_id: F,
+        story_id: "S2-list",
+        items: [
+          { id: "T42", kind: "fitness", ac_id: "AC1-listed", invariant_id: "PI5-date-nullable", schema_change_id: "SC2-relax-date", description: t42Description },
+        ],
+      }),
+    );
+    return consortDir;
+  }
+  const forwardOnly = "Meetings rows seeded with per-run-unique titles before the S2 upgrade survive it unchanged (same title, same date)";
+  const roundTrip =
+    "Downgrading to the S2 migration's own down_revision, seeding meetings rows, upgrading head leaves them unchanged and a downgrade keeps them (marked @pytest.mark.migration)";
+
+  it("flags the forward-only T42 at S2 once SC2 names PI5 as its invariant", () => {
+    const reason = testlistConformanceReason(seedPi5(true, forwardOnly), F, "S2-list");
+    expect(reason).toMatch(/PI5-date-nullable/);
+    expect(reason).toMatch(/round-trip|forward-only/i);
+  });
+
+  it("passes a downgrade-first round-trip T42 at S2", () => {
+    expect(testlistConformanceReason(seedPi5(true, roundTrip), F, "S2-list")).toBeNull();
+  });
+
+  it("the link moves ownership to S2 (unlinked, the table's creator S1 owns PI5)", () => {
+    expect(invariantOwnerStories(seedPi5(true, roundTrip), F).get("PI5-date-nullable")).toBe("S2-list");
+    expect(invariantOwnerStories(seedPi5(false, roundTrip), F).get("PI5-date-nullable")).toBe("S1-create");
+  });
+});
+
+describe("checkTestlistE2eAmbientSeed: an E2E item must create the rows it asserts", () => {
+  // The action-tracker F1/S3 E2E items located "the imported seed-history meeting ... by its stable
+  // seeded key; no rows created". The verify DB has no imported history, so they failed at the feature
+  // deploy (and at S3's GREEN) four runs in a row.
+  const items = (description: string, extra: Record<string, unknown> = {}) =>
+    JSON.stringify({ items: [{ id: "T63", kind: "client", ac_id: "AC3-departed", description, ...extra }] });
+
+  it("flags an E2E item that locates imported seed-history rows", () => {
+    const r = checkTestlistE2eAmbientSeed(
+      items("Playwright e2e on the deployed app: opening the imported seed-history meeting holding a departed-owner action (located by its stable seeded key; no rows created)"),
+      { "AC3-departed": "E2E" },
+    );
+    expect(r.ok).toBe(false);
+    expect(r.ok ? "" : r.violations[0]).toMatch(/depends on pre-existing seeded\/imported rows/);
+  });
+
+  it("passes an E2E item that creates its own uniquely keyed rows, and an assertion over whatever rows exist", () => {
+    expect(
+      checkTestlistE2eAmbientSeed(items("Playwright e2e: a freshly created, uniquely titled (crypto.randomUUID suffix) meeting with no actions shows the empty state"), { "AC3-departed": "E2E" }).ok,
+    ).toBe(true);
+    expect(
+      checkTestlistE2eAmbientSeed(items("Playwright e2e at route / renders one meeting-row per meeting returned by GET /api/meetings"), { "AC3-departed": "E2E" }).ok,
+    ).toBe(true);
+  });
+
+  it("flags any 'seeded <thing>' (a seeded owner), but not a negated one or a seeded-DB whole-list assertion", () => {
+    // Action Tracker F2/S1 T23: "a seeded owner picked from action-owner-input" (people nothing creates).
+    expect(checkTestlistE2eAmbientSeed(items("Playwright e2e: submitting the add-action form with a seeded owner picked from action-owner-input"), { "AC3-departed": "E2E" }).ok).toBe(false);
+    expect(checkTestlistE2eAmbientSeed(items("Playwright e2e: leaves the owner select on its placeholder (no seeded person needed)"), { "AC3-departed": "E2E" }).ok).toBe(true);
+    expect(checkTestlistE2eAmbientSeed(items("Playwright e2e at route / against the live seeded DB shows every meeting-row"), { "AC3-departed": "E2E" }).ok).toBe(true);
+  });
+
+  it("does not flag a component (non-E2E) test that supplies seeded rows as props", () => {
+    expect(
+      checkTestlistE2eAmbientSeed(
+        items("component test renders imported seed-history rows supplied as props", { scenario_file: "client/tests/components/ActionList.test.tsx" }),
+        { "AC3-departed": "API" },
+      ).ok,
+    ).toBe(true);
   });
 });

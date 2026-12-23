@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { CAPABILITIES, foldSource, hasCapability, readSource, type Capability, type DashboardSource } from "./source";
 import { buildState } from "./consort";
 import { LiveSource, resolveSource, currentSource } from "./sources";
+import { ReplaySource } from "./sources/replay";
 import { fold } from "./reducer";
 import { CAPABILITY_NAMES, type AgentLogEvent, type DashboardState, type SnapshotInputs, type SourceMeta } from "./types";
 
@@ -747,5 +748,32 @@ describe("LiveSource — reads its OWN .consort/turns corpus (one path: live bui
     expect(f.content).toContain("# Portfolio Manager");
     // latestTurnByRole resolves the PO's turn so a role card opens it (not a bare shell).
     expect(src.correlationSummary!().latestTurnByRole?.["product-owner"]).toBe(0);
+  });
+});
+
+describe("ReplaySource – a torn-down lane mirror still folds its timeline (scrub-back preservation)", () => {
+  let mir: string;
+  const ev = (ts: string, event: string, role: string | null) => `${JSON.stringify({ timestamp: ts, event, role })}\n`;
+  beforeEach(() => {
+    mir = mkdtempSync(join(tmpdir(), "consort-lane-mirror-"));
+    // Simulate a LEFT / torn-down lane: the ROOT timeline (agent-log.jsonl + turns/) is GONE – only the
+    // durable recorded-artifacts/ snapshot remains, and (per the sync fix) it now carries the foldable
+    // timeline. Scrubbing back into the sprint must still show this lane's event log + turn steps.
+    const ra = join(mir, "recorded-artifacts");
+    mkdirSync(join(ra, "turns"), { recursive: true });
+    writeFileSync(join(ra, "agent-log.jsonl"), ev("2026-01-01T10:00:00Z", "orchestrator.start", null) + ev("2026-01-01T10:00:05Z", "phase.start", "navigator"));
+    writeFileSync(join(ra, "turns", "index.json"), JSON.stringify({ turns: [] }));
+  });
+  afterEach(() => rmSync(mir, { recursive: true, force: true }));
+
+  it("volatile: available + folds events from recorded-artifacts when the root agent-log is gone", () => {
+    const src = new ReplaySource(mir, /* volatile */ true);
+    expect(src.available()).toBe(true);
+    expect(src.events().length).toBe(2);
+  });
+
+  it("non-volatile: a finished recording does NOT fall back (it must carry its own root log)", () => {
+    const src = new ReplaySource(mir, /* volatile */ false);
+    expect(src.available()).toBe(false);
   });
 });

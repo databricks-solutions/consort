@@ -19,6 +19,10 @@ application-local.properties
 # Per-run scratch; an untracked drive.pid otherwise re-dirties the tree and re-blocks the next
 # experiment cut's clean-tree check.
 .consort/drive.pid
+# A lane's own local deploy state (the served app's pid + its port registry): per-worktree runtime,
+# never shared, so tracking it only made parallel lanes conflict at merge.
+.consort/deploy/local.pid
+.consort/deploy/serve-registry.json
 .consort/diagnostics/
 # next.json is the drive's stop-state pointer, rewritten on EVERY stop. Committing it dirties the
 # tree on the next stop and re-blocks the experiment cut's clean-tree check , it is per-run state,

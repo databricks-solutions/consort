@@ -1276,6 +1276,17 @@ describe("checkRequestFieldReconciliation (cross-story: a later story makes a re
     }
   });
 
+  it("PASSES when since_story is an EARLIER feature's story (the contract was carried forward; no writer here is prior)", () => {
+    // Action Tracker F5: EP5 "description" since F2's S1-add-action; F5's own S3 writes EP5. The unknown since_story
+    // read as +Infinity, so S3 counted as a prior writer and the deploy gate was rejected.
+    const r = checkRequestFieldReconciliation(
+      arch([ep4([{ name: "actor", required: true, since_story: "S1-add-action" }])]),
+      writersS1S2,
+      ORDER,
+    );
+    expect(r.ok).toBe(true);
+  });
+
   it("PASSES once both prior writers are reconciled", () => {
     const r = checkRequestFieldReconciliation(
       arch([ep4([{ name: "actor", required: true, since_story: "S3-audit-adjustment-history", reconciled_stories: ["S1-adjust-stock-inline", "S2-reject-negative-adjustment"] }])]),
@@ -1440,6 +1451,28 @@ describe("invariantRealizingStory: invariant -> the story whose migration realiz
       { story_id: "S1-display", kind: "add_index", table: "stock", detail: "read index" },
     ],
     realizes_invariants: ["PI1", "PI6"],
+  });
+
+  it("an explicit schema_changes realizes_invariants[] link wins over the table's creator (a later story's alter)", () => {
+    const a = JSON.stringify({
+      feature_id: "F1",
+      persistence_invariants: [
+        { id: "PI4-create-reversible", type: "migration_reversible", brief: "create round-trips", table: "meetings" },
+        { id: "PI5-date-nullable", type: "migration_reversible", brief: "S2 alter round-trips", table: "meetings" },
+      ],
+    });
+    const d = JSON.stringify({
+      feature_id: "F1",
+      tables: [{ name: "meetings", columns: [{ name: "id", type: "uuid" }] }],
+      schema_changes: [
+        { id: "SC1-create", story_id: "S1-create", kind: "create_table", table: "meetings", detail: "create" },
+        { id: "SC2-relax", story_id: "S2-list", kind: "alter_column", table: "meetings", detail: "drop not null", realizes_invariants: ["PI5-date-nullable"] },
+      ],
+      realizes_invariants: ["PI4-create-reversible", "PI5-date-nullable"],
+    });
+    const m = invariantRealizingStory(a, d);
+    expect(m.get("PI5-date-nullable")).toBe("S2-list");
+    expect(m.get("PI4-create-reversible")).toBe("S1-create"); // unlinked: the table rule (creator)
   });
 
   it("maps PI6 to S2 (its table's create_table story), not S1 which only reads stock", () => {

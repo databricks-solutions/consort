@@ -42,7 +42,31 @@ describe("buildPreflight: best-effort, never throws", () => {
     expect(b.scm.branch).toBeNull(); // not a git repo
     expect(b.first_project.offered_before).toBe(false);
     expect(Array.isArray(b.tooling.offers_pending)).toBe(true);
+    expect(b.parallel).toBeNull(); // no .consort => no features => no parallel opportunity
     expect(Array.isArray(b.warnings)).toBe(true);
+  });
+
+  it("parallel: surfaces the one-door enact when 2+ committed features share a ready phase", () => {
+    // Two features with a feature-request but no pipeline/stories => both design-ready.
+    for (const id of ["F2-stock-adjustment", "F3-inbound-receipt"]) {
+      mkdirSync(join(proj, ".consort", "features", id), { recursive: true });
+      writeFileSync(join(proj, ".consort", "features", id, "feature-request.md"), "# request\n");
+    }
+    const b = buildPreflight(proj, deps());
+    expect(b.project.is_consort).toBe(true);
+    expect(b.parallel).not.toBeNull();
+    expect(b.parallel?.ready_phase).toBe("design");
+    expect(b.parallel?.features).toEqual(["F2-stock-adjustment", "F3-inbound-receipt"]);
+    expect(b.parallel?.enact).toEqual({
+      bin: "consort-drive",
+      args: ["--parallel", "--features", "F2-stock-adjustment,F3-inbound-receipt", "--only", "design"],
+    });
+  });
+
+  it("parallel: null when only ONE feature is committed (nothing to parallelize)", () => {
+    mkdirSync(join(proj, ".consort", "features", "F2-stock-adjustment"), { recursive: true });
+    writeFileSync(join(proj, ".consort", "features", "F2-stock-adjustment", "feature-request.md"), "# request\n");
+    expect(buildPreflight(proj, deps()).parallel).toBeNull();
   });
 
   it("tooling.offers_pending: owes dashboard + move-to-editor + extension when OUTSIDE an editor", () => {

@@ -23,7 +23,7 @@
 // Exit 0 = backlog committed (>= 1 feature); exit 2 = empty backlog (author the
 //          feature-request.md files first, or fix the declared membership).
 
-import { resolveConsortDir, syncBacklog, writeRequested, hasFeatureRequest } from "../../consort/config/consort-paths.js";
+import { resolveConsortDir, syncBacklog, writeRequested, hasFeatureRequest, unknownBacklogFeatures, readEstimates } from "../../consort/config/consort-paths.js";
 import { approveBacklogGate } from "../../consort/gates/backlog-gate.js";
 
 interface Parsed {
@@ -74,6 +74,16 @@ const consortDir = p.tddDir ?? resolveConsortDir(p.projectDir);
 // Declare membership first (if given), warning about any declared feature that has
 // no feature-request.md yet – it will be excluded from the backlog until authored.
 if (p.features.length > 0) {
+  // Refuse an id the planning lane never proposed (a typo or a stale id): recording it would commit a
+  // backlog with a feature no proposal, estimate, or request describes.
+  const unknown = unknownBacklogFeatures(consortDir, p.features);
+  if (unknown.length > 0) {
+    process.stderr.write(
+      `consort-sync-backlog: ${unknown.join(", ")} ${unknown.length === 1 ? "is" : "are"} not a proposed feature. ` +
+        `Proposed: ${readEstimates(consortDir).map((e) => e.feature_id).join(", ")}. Nothing was recorded.\n`,
+    );
+    process.exit(2);
+  }
   const missing = p.features.filter((id) => !hasFeatureRequest(consortDir, id));
   writeRequested(consortDir, p.sprint, p.features);
   for (const id of missing) {

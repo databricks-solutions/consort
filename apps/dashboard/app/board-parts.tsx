@@ -10,7 +10,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { ROLES, type DashboardState } from "@/lib/types";
 import { colorForRole, font, radius } from "@/lib/theme";
-import { AgentLogReplay, type ActivityTimeline } from "./AgentLogReplay";
+import { AgentLogReplay, featureTag, type ActivityTimeline } from "./AgentLogReplay";
 
 // Only a genuine agent role may own a turn's `#ordinal` colour. A progress beat's `request.role`
 // is overloaded (correspondence.ts:44, "role OR kind"): a real role for an agent turn, but an
@@ -113,10 +113,14 @@ export function EventTicker({
   onOpenTurn,
   onOpenArtifact,
   variant = "block",
+  logFeatures,
+  logFeatureFilter = null,
+  onLogFeatureFilter,
 }: {
   state: DashboardState;
-  // Replay: open a recorded turn (transcript + per-turn snapshot) by ordinal.
-  onOpenTurn?: (ord: number) => void;
+  // Replay: open a recorded turn (transcript + per-turn snapshot) by ordinal. `featureId` is set only
+  // in the consolidated SPRINT log (merged lanes), so the opener can read that lane's corpus.
+  onOpenTurn?: (ord: number, featureId?: string) => void;
   // Live: open an artifact.written path, read at HEAD. The two are mutually exclusive by mode —
   // replay rows carry a turn ordinal, live rows carry an artifact path — so a row offers at most
   // one affordance and there is no ambiguity about what a click does.
@@ -126,6 +130,12 @@ export function EventTicker({
   // pane — no legend, no cap, no radius; the scroll list flexes to the pane's full height (the
   // reference's `#logpane` model).
   variant?: "block" | "pane";
+  // Feature-filter toggle for the CONSOLIDATED sprint log: the lanes to offer, the current filter
+  // (null = All), and a setter. The page does the actual filtering (so the merged events + their `#N`
+  // ordinals stay aligned); this just renders the chip row. Omitted → no toggle (single-corpus log).
+  logFeatures?: string[];
+  logFeatureFilter?: string | null;
+  onLogFeatureFilter?: (f: string | null) => void;
 }) {
   const levelColor: Record<string, string> = { debug: "var(--text-faint)", info: "var(--text-muted)", warn: "var(--status-warning-ticker)", error: "var(--status-critical-text)" };
   // Turn ordinals arrive positionally aligned to `recentEvents` (server-side, so the client
@@ -277,6 +287,36 @@ export function EventTicker({
           </span>
         </div>
       ) : null}
+      {/* Feature-filter toggle for the consolidated sprint log: [All | F2 | F3 …]. Only shown in a
+          fan-out (logFeatures provided); the page does the filtering. */}
+      {logFeatures && logFeatures.length > 0 && onLogFeatureFilter ? (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 6, alignItems: "center" }}>
+          <span style={{ fontSize: "0.6rem", color: "var(--text-faint)", textTransform: "uppercase", letterSpacing: "0.04em", marginRight: 2 }}>feature</span>
+          {[null, ...logFeatures].map((f) => {
+            const selected = logFeatureFilter === f;
+            return (
+              <button
+                key={f ?? "__all"}
+                type="button"
+                onClick={() => onLogFeatureFilter(f)}
+                title={f ?? "All features"}
+                style={{
+                  fontSize: "0.62rem",
+                  fontWeight: 700,
+                  padding: "1px 8px",
+                  borderRadius: 999,
+                  cursor: "pointer",
+                  color: selected ? "var(--surface-page)" : "var(--text-muted)",
+                  background: selected ? "var(--status-accent)" : "transparent",
+                  border: `1px solid ${selected ? "var(--status-accent)" : "var(--border-default)"}`,
+                }}
+              >
+                {f === null ? "All" : featureTag(f)}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
       <div ref={scrollRef} onScroll={onScroll} style={listStyle}>
         {merged.map((row, i) => {
           if (row.kind === "corr") return <CorrRow key={i} c={row.c} role={row.role} turnColor={row.turnColor} onOpenTurn={onOpenTurn} />;
@@ -286,7 +326,7 @@ export function EventTicker({
           // is the richer drill-down), and only for a row that actually names a path.
           const artifactPath = openTurn ? null : onOpenArtifact ? artifactPathOf(e) : null;
           const clickable = openTurn || artifactPath !== null;
-          const onClick = openTurn ? () => onOpenTurn!(turn!) : artifactPath !== null ? () => onOpenArtifact!(artifactPath) : undefined;
+          const onClick = openTurn ? () => onOpenTurn!(turn!, e.featureId) : artifactPath !== null ? () => onOpenArtifact!(artifactPath) : undefined;
           // The event token is bold and coloured by KIND (handoff/gate/deploy/intake/…), matching
           // the reference's `.ev` + `.k-*`. A warn/error row keeps its LEVEL colour instead, so a
           // failed deploy/verify or rejected gate stays red/amber (never the green/purple that would
@@ -333,6 +373,15 @@ export function EventTicker({
                   vs F5's) and reads as if it were the open story's. */}
               <span style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
                 {openTurn ? <span style={{ color: agentColor, fontWeight: 700 }}>#{turn} </span> : null}
+                {/* Feature tag – present only in the consolidated SPRINT log (merged parallel lanes). */}
+                {e.featureId ? (
+                  <span
+                    title={e.featureId}
+                    style={{ fontWeight: 700, color: "var(--status-accent-text)", fontFamily: font.mono }}
+                  >
+                    [{(e.featureId.split("-")[0] || e.featureId).toUpperCase()}]{" "}
+                  </span>
+                ) : null}
                 <span style={{ fontWeight: 700, color: eventColor }}>{e.event}</span>{" "}
                 <span style={{ color: "var(--text-muted)" }}>[{e.role ?? "?"}]</span>{" "}
                 <span style={{ color: "var(--text-body)" }}>{e.message}</span>

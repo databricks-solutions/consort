@@ -534,6 +534,23 @@ describe("nextTransition: build lane (after a story is gated)", () => {
     expect(nextTransition(st)).toEqual({ kind: "dispatch", story: "S1" });
   });
 
+  it("never overtakes an earlier unaccepted story that is back in design (a reopened S1 is designed before S2 builds)", () => {
+    // Action Tracker F7: S1 reopened from the navigator (gate withdrawn) while S2 stayed gate-approved.
+    // The lane dispatched S2, whose GREEN then built S1's overdue view. S1 must be re-designed first.
+    const reopened = gatedUnbuilt();
+    reopened.gateApproved = false;
+    reopened.gateSurfaced = false;
+    reopened.design.reflectionPassed = false;
+    reopened.design.reflectionVerdictWritten = false;
+    const st = ws({ storyOrder: ["S1", "S2", "S3"], stories: { S1: reopened, S2: gatedUnbuilt(), S3: gatedUnbuilt() }, buildActive: null });
+    expect(nextTransition(st)).toEqual({ kind: "invoke-role", role: "navigator", story: "S1", buildMode: "reflect" });
+  });
+
+  it("an ACCEPTED earlier story does not hold the lane: the next approved story dispatches", () => {
+    const st = ws({ storyOrder: ["S1", "S2"], stories: { S1: builtAccepted(), S2: gatedUnbuilt() }, buildActive: null });
+    expect(nextTransition(st)).toEqual({ kind: "dispatch", story: "S2" });
+  });
+
   describe("surgical post-acceptance repair (repairPending) reuses Navigator-RED -> Driver-GREEN, then complete-repair", () => {
     // An ACCEPTED story (built, merged, deployVerified, accepted all true) with a pending repair:
     // the repair CLI appended one covering test item, so testsWritten/codeWritten flip exactly as

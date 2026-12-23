@@ -105,7 +105,12 @@
           },
           "table": { "type": "string" },
           "detail": { "type": "string" },
-          "migration_note": { "type": "string" }
+          "migration_note": { "type": "string" },
+          "realizes_invariants": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "The architecture persistence_invariants[] ids THIS change realizes, naming the story that owns each one's test. Required for a migration_reversible invariant on a table that more than one story migrates (e.g. S2's alter_column on S1's table), so ownership does not fall back to the table's creator. See agents/dba.md."
+          }
         }
       }
     },

@@ -32,6 +32,14 @@ describe("consort-drive commits the design corpus when a /design run completes",
     expect(region).toMatch(/design corpus|design:/i);
   });
 
+  it("scopes the commit to THIS feature's per-feature corpus (passes featureCorpus)", () => {
+    // F-A: the design-complete commit must force-include .consort/features/<F>/ for the current
+    // feature, else the whole per-feature corpus is left stranded untracked on the feature branch.
+    const idx = DRIVE_SRC.indexOf('stoppedAt?.kind === "design-complete"');
+    const region = DRIVE_SRC.slice(idx, idx + 900);
+    expect(region).toMatch(/featureCorpus:\s*cfg\.featureId/);
+  });
+
   it("surfaces a protected-tier commit (design must run on the feature branch), best-effort otherwise", () => {
     const idx = DRIVE_SRC.indexOf('stoppedAt?.kind === "design-complete"');
     const region = DRIVE_SRC.slice(idx, idx + 900);

@@ -70,6 +70,24 @@ describe("runExperimentsInParallel", () => {
     expect(bySlug["exp-4"].status).toBe("succeeded");
   });
 
+  it("stopOnFailure drains the queue: a serial (cap 1) run HALTS on the first failure, starting no more", async () => {
+    const started: string[] = [];
+    const { results } = await runExperimentsInParallel({
+      experiments: inputs(4),
+      concurrency: 1,
+      stopOnFailure: true,
+      runner: async (input) => {
+        started.push(input.slug);
+        if (input.slug === "exp-2") throw new Error("boom on exp-2");
+        return input.slug;
+      },
+    });
+    // exp-1 ok, exp-2 failed, then the queue is drained – exp-3/exp-4 are NEVER started.
+    expect(started).toEqual(["exp-1", "exp-2"]);
+    expect(results.map((r) => r.slug)).toEqual(["exp-1", "exp-2"]);
+    expect(results[1].status).toBe("failed");
+  });
+
   it("each result carries duration_ms", async () => {
     const { results, total_duration_ms } = await runExperimentsInParallel({
       experiments: inputs(2),

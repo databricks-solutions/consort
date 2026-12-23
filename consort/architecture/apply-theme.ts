@@ -21,6 +21,18 @@ import { resolveConsortDir, designGuideJson } from "../config/consort-paths.js";
  *  writer; everything else that needs the token sheet references this constant, not a literal. */
 export const CLIENT_THEME_CSS = join("client", "src", "styles", "theme.css");
 
+/** Every project-relative client path the DESIGN SYSTEM is realized into: the styles dir (generated
+ *  theme.css + the UX-authored global.css component classes), the public dir (the installed brand
+ *  icon + lockups), index.html (favicon) and App.tsx (navbar branding + footer wiring). The design
+ *  system is planning output, so these are committed WITH the plan; left uncommitted they dirty the
+ *  tree and the first feature's claim refuses to fork. The ONE list, read by the plan commit. */
+export const DESIGN_SYSTEM_CLIENT_PATHS: readonly string[] = [
+  join("client", "src", "styles"),
+  join("client", "public"),
+  join("client", "index.html"),
+  join("client", "src", "App.tsx"),
+];
+
 const THEME_HEADER = `/*
  * DESIGN TOKENS — GENERATED from .consort/design/design-guide.json.
  * Do NOT hand-edit the :root block: edit the design guide and re-run

@@ -19,8 +19,9 @@
 // The workflow vocabulary (types + pure predicates) lives in the sibling workflow/ layer; this engine
 // imports what it needs DOWN from there and RE-EXPORTS the whole vocabulary so the many existing
 // importers of orchestrator-drive keep resolving every symbol unchanged.
+import { SPEC_DEFECT_REOPEN_CAP } from "../../experiment/spec-defect-reopen.js";
 import {
-  type DesignDriveState, type DriveAction, type StoryBuild, type DriveState, type WorkflowAction,
+  type DesignDriveState, type DriveAction, type StoryBuild, type DriveState, type WorkflowAction, type DeployState,
   escalationPreempt,
 } from "../workflow/workflow-vocabulary.js";
 export * from "../workflow/workflow-vocabulary.js";
@@ -259,13 +260,24 @@ function nextBuildAction(story: string, b: StoryBuild): WorkflowAction {
   // persists, so this re-derives until the human reopens (which clears the green-failure).
   if (b.specDefectAc) {
     const scope = b.specDefectFromRole ?? "test-strategist";
+    // Bounded autonomous go-back: tear the experiment down and reopen from the named role (the
+    // Navigator's remedy is the re-author brief). Past the cap the same diagnosis raises below.
+    if ((b.specDefectReopens ?? 0) < SPEC_DEFECT_REOPEN_CAP) {
+      return {
+        kind: "reopen-spec-defect",
+        story,
+        fromRole: scope,
+        reason: `spec-defect on ${b.specDefectAc}: re-author from the ${scope}`,
+      };
+    }
     return {
       kind: "raise-to-hil",
       source: "spec-defect",
       reason:
         `The failing test/NFR for ${b.specDefectAc} is a SPEC-DEFECT (the test is wrong, not the code) — ` +
         `revise it in the design lane, do NOT repair the code. Recommended: reopen this story from the ` +
-        `${scope} (consort-reopen-story --from ${scope}), re-author, and rebuild.`,
+        `${scope} (consort-reopen-story --from ${scope}), re-author, and rebuild. The drive already reopened it ` +
+        `${SPEC_DEFECT_REOPEN_CAP} time(s) automatically and the re-authored test still failed as a spec-defect.`,
       story,
     };
   }
@@ -390,6 +402,22 @@ export function nextTransition(state: DriveState): WorkflowAction {
 
   if (state.phase === "deploy") {
     const d = state.deploy ?? { deployed: false, gateApproved: false };
+    // REBASE-AND-REVISE before the feature deploy: integrate the completed feature onto its parent tier
+    // (which may have moved on while it was built) so the deploy verifies the INTEGRATED code + schema.
+    // Absent flags (legacy/hermetic states) skip it, so those derivations are unchanged.
+    if (d.integrationBlocked) {
+      return {
+        kind: "raise-to-hil",
+        source: "integration",
+        reason:
+          "Rebasing the feature onto its parent tier left conflicts the Navigator could not plan a resolution for " +
+          "(features/<F>/integration.json lists them; the working tree holds the conflict markers). Resolve them, " +
+          "`git add` the files, then re-run consort-integrate --feature <F> after marking the marker revised.",
+      };
+    }
+    if (d.integrationAssessEligible) return { kind: "integration-heal", role: "navigator", mode: "assess-rebase" };
+    if (d.integrationRevisePending) return { kind: "integration-heal", role: "driver", mode: "revise-rebase" };
+    if (d.integrationNeeded && !d.deployed) return { kind: "integrate-parent" };
     if (!d.deployed) return { kind: "deploy" };
     // Feature-ship deploy-verify self-heal (the F1-ship halt): a feature-level
     // verify that failed on shared-state contamination routes the SAME
@@ -435,6 +463,7 @@ export function nextTransition(state: DriveState): WorkflowAction {
     // populated parent.
     const pr = state.promote ?? { prReady: false, ciGreen: false, prApproved: false, merged: false };
     if (!pr.prReady) return { kind: "prepare-pr" };
+    if (!pr.ciGreen && pr.ciFailure && pr.ciFailure !== "repushed") return nextCiFailureAction(pr.ciFailure, state.deploy);
     if (!pr.ciGreen) return { kind: "wait-ci" };
     if (!pr.prApproved) return { kind: "approve-promote-gate" };
     if (!pr.merged) return { kind: "merge" };
@@ -456,10 +485,15 @@ export function nextTransition(state: DriveState): WorkflowAction {
   if (state.buildActive) {
     return nextBuildAction(state.buildActive, state.stories[state.buildActive].build);
   }
-  // 2. Lane idle: dispatch the first gate-approved, not-yet-accepted story.
+  // 2. Lane idle: dispatch the EARLIEST not-yet-accepted story, if its gate is approved. The build
+  //    lane never overtakes an earlier unaccepted story: when that story is back in design (a reopen
+  //    withdrew its gate) it is designed first (step 3), because a later story builds ON it. Skipping
+  //    past it built S2 while S1 was in design, so S2's GREEN implemented S1's surface.
   for (const story of state.storyOrder) {
     const v = state.stories[story];
-    if (v?.gateApproved && !v.build.accepted) return { kind: "dispatch", story };
+    if (v?.build.accepted) continue;
+    if (v?.gateApproved) return { kind: "dispatch", story };
+    break;
   }
   // 3. Otherwise advance the design lane (reusing the design sub-machine).
   const design = nextDesignAction(toDesignView(state));
@@ -504,4 +538,38 @@ export function nextDesignOnlyTransition(state: DriveState): WorkflowAction {
   // approves). The streaming full transition does NOT — it builds per story, so a cross-story defect
   // surfaces organically at a later story's build + its incremental cross-story-context covers the rest.
   return nextDesignAction(toDesignView(state), { featureReconcile: true });
+}
+
+/** A failed CI run (CI is the ONE full-regression gate; the local feature deploy verifies only the
+ *  feature's own tests). Re-run the FULL suite locally so the deploy-verify self-heal classifies and
+ *  repairs the failure, re-verify the repair once, then push it. A failure the full local suite does not
+ *  reproduce, or one no route repairs, needs a human. */
+export function nextCiFailureAction(
+  status: "reverify" | "verified" | "redeployed",
+  d: DeployState | undefined,
+): WorkflowAction {
+  if (status === "reverify") return { kind: "ci-failure-reverify" };
+  if (d?.verifyAssessEligible) return { kind: "deploy-verify-heal", role: "navigator", mode: "assess-deploy" };
+  if (d?.verifyRefactorPending) return { kind: "deploy-verify-heal", role: "driver", mode: "refactor-deploy" };
+  if (d?.verifyPassed === false) {
+    if (status === "verified" && d.verifyHealRefactored) return { kind: "ci-failure-reverify" };
+    return {
+      kind: "raise-to-hil",
+      source: "ci-failed",
+      reason:
+        "The PR's CI failed and the full suite fails locally too, with no self-heal route that repairs it " +
+        "(features/<F>/deploy-evidence.json holds the verify output; features/<F>/ci-failure.json the CI run). " +
+        "Fix the cause on the feature branch, then re-run the drive.",
+    };
+  }
+  if (status === "verified") {
+    return {
+      kind: "raise-to-hil",
+      source: "ci-failed",
+      reason:
+        "The PR's CI failed but the FULL suite passes locally: a CI-only failure (runner, environment, secrets, " +
+        "or a test that behaves differently in CI). features/<F>/ci-failure.json holds the failed checks.",
+    };
+  }
+  return { kind: "ci-repush" };
 }

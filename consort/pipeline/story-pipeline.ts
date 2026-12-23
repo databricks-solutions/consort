@@ -4,6 +4,7 @@
 // .tdd/features/<F>/pipeline.json. Exactly one story builds at a time; the
 // orchestrator owns these transitions.
 
+import { writeSmellsLog, hasOpenSmell } from "../smells/smells.js";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, statSync, rmSync } from "fs";
 import { dirname, join } from "path";
 import {
@@ -320,14 +321,24 @@ export function enqueueReady(pipeline: StoryPipeline, storyId: string): StoryPip
 }
 
 /**
- * Dispatch the head of the queue to the single build lane, if the lane is idle.
- * Returns the dispatched story id, or null when the lane is busy (build_active is
- * set) or the queue is empty. Single-lane invariant: never dispatches a second
- * story while one is building.
+ * Dispatch a story to the single build lane, if the lane is idle. With `storyId`, dispatch EXACTLY that
+ * story (the drive's nextTransition chose it: the earliest unaccepted story in breakdown order) and drop
+ * it from the queue. The queue is FIFO by gate-APPROVAL time, so a story re-approved after a reopen sits
+ * behind its later siblings; dispatching the queue head there built S3 while S1 was unbuilt. Without
+ * `storyId` (legacy callers), the head of the queue. Returns the dispatched story id, or null when the
+ * lane is busy (build_active is set) or nothing is dispatchable. Single-lane invariant: never dispatches
+ * a second story while one is building.
  */
-export function dispatchNext(pipeline: StoryPipeline): string | null {
+export function dispatchNext(pipeline: StoryPipeline, storyId?: string): string | null {
   if (pipeline.build_active !== null) return null;
-  const next = pipeline.build_queue.shift();
+  let next: string | undefined;
+  if (storyId) {
+    if (!pipeline.stories[storyId]) return null;
+    pipeline.build_queue = pipeline.build_queue.filter((s) => s !== storyId);
+    next = storyId;
+  } else {
+    next = pipeline.build_queue.shift();
+  }
   if (next === undefined) return null;
   pipeline.build_active = next;
   setStoryStatus(pipeline, next, "building");
@@ -440,6 +451,27 @@ function featureDesignCompletedBy(
   }
   if (stories.length === 0) return false;
   return stories.every((s) => s === approvingStory || pipeline.stories[s]?.gate?.status === "approved");
+}
+
+/** The headless spec-gate door: approve the story, EXCEPT when the refusal is the requires_e2e condition
+ *  (a story the human/PO flagged requires_e2e whose ACs are all backend). That is the ARCHITECT's layer
+ *  decision, so leave the gate unapproved and flag a reflect-architecture-defect for the story: the
+ *  drive's revise-route sends the architect back (bounded by the revise budget) and the gate re-surfaces
+ *  after the re-annotation, instead of the sprint halting at the HIL. Any other refusal is returned as is. */
+export function approveOrRouteStoryGateFromDisk(
+  consortDir: string,
+  feature: string,
+  story: string,
+  opts: { approver: string; at?: string; specHash?: string },
+): ApproveStoryGateOutcome & { routedToArchitect?: string } {
+  const r = approveStoryGateFromDisk(consortDir, feature, story, opts);
+  if (r.ok) return r;
+  const e2eReason = storyRequiresE2eReason(featureDir(consortDir, feature), story);
+  if (!e2eReason || r.error !== e2eReason) return r;
+  if (!hasOpenSmell(consortDir, "reflect-architecture-defect", story)) {
+    writeSmellsLog(consortDir, [{ smell: "reflect-architecture-defect", cycle_ids: [], detail: e2eReason, story_id: story }]);
+  }
+  return { ...r, routedToArchitect: e2eReason };
 }
 
 export function approveStoryGateFromDisk(

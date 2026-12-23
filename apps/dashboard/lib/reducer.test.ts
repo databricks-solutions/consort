@@ -93,7 +93,9 @@ describe("fold — topology", () => {
     const s = fold(run, snap());
     expect(s.topology.laneCurrent).toBeNull();
     const withBlocker = fold(run, snap({ next: { state: { blockers: [{ source: "driver-green", reason: "genuine regression", story: "S1" }] } } as unknown as SnapshotInputs["next"] }));
-    expect(withBlocker.focus).toEqual({ kind: "escalation", step: "b-hil" });
+    // The escalation flashes its SOURCE step (b-review, the build assess), not the stale b-green or a
+    // dedicated HIL box – raise-to-HIL is red on the live box, like the gate current-HIL.
+    expect(withBlocker.focus).toEqual({ kind: "escalation", step: "b-review" });
   });
 
   it("a surfaced (not-yet-approved) backlog gate parks the ONE focus on the backlog GATE, from the LOG", () => {
@@ -572,27 +574,27 @@ describe("focusOf — the ONE observation that drives every gate surface from on
     } as Parameters<typeof focusOf>[0]);
 
   it("escalation (an open blocker) outranks a running step and a pending gate → RAISED", () => {
-    // A source-less blocker falls back to the lane the run is parked in (build → b-hil).
-    expect(f({ lane: "build", step: "b-green" }, "spec", [{ source: "" }])).toEqual({ kind: "escalation", step: "b-hil" });
+    // A source-less blocker falls back to the lane the run is parked in (build → its assess, b-review).
+    expect(f({ lane: "build", step: "b-green" }, "spec", [{ source: "" }])).toEqual({ kind: "escalation", step: "b-review" });
   });
-  it("carries the SPECIFIC raise-to-HIL terminal so only that lane's box flashes, keyed by source", () => {
-    // deploy-verify → the deploy lane's dp-hil, EVEN while a build step was the last lit one.
-    expect(f({ lane: "build", step: "b-verify" }, null, [{ source: "deploy-verify" }])).toEqual({ kind: "escalation", step: "dp-hil" });
-    // a driver regression → the build lane's b-hil.
-    expect(f({ lane: "deploy", step: "dp-verify" }, null, [{ source: "driver-green" }])).toEqual({ kind: "escalation", step: "b-hil" });
-    // an unrecognised source (e.g. a promote/SCM failure) falls back to the parked lane's terminal.
-    expect(f({ lane: "deploy", step: "dp-merge" }, null, [{ source: "scm-merge" }])).toEqual({ kind: "escalation", step: "dp-promote-hil" });
+  it("flashes the escalation's SOURCE step so only that lane's box goes red, keyed by source", () => {
+    // deploy-verify → the deploy lane's verify-assess (dp-assess), EVEN while a build step was last lit.
+    expect(f({ lane: "build", step: "b-verify" }, null, [{ source: "deploy-verify" }])).toEqual({ kind: "escalation", step: "dp-assess" });
+    // a driver regression → the build lane's assess (b-review).
+    expect(f({ lane: "deploy", step: "dp-verify" }, null, [{ source: "driver-green" }])).toEqual({ kind: "escalation", step: "b-review" });
+    // an unrecognised source (a promote/SCM failure) falls back to the parked lane's SCM entry (dp-pr).
+    expect(f({ lane: "deploy", step: "dp-merge" }, null, [{ source: "scm-merge" }])).toEqual({ kind: "escalation", step: "dp-pr" });
   });
-  it("a design-reflect escalation (unmapped smell, laneCurrent null) flashes the DESIGN HIL via activeNode", () => {
+  it("a design-reflect escalation (unmapped smell, laneCurrent null) flashes the DESIGN source step via activeNode", () => {
     // The escalation.raised event matches no lane step, so laneCurrent is null at the park; the
     // reliable signal is the lifecycle node the run is at. A reflect-phase smell → activeNode "design"
-    // → d-hil (was: step null, so NO lane flashed for a design-phase HIL).
+    // → d-nav, the navigator step the escalation was raised from (was: step null, so NO box flashed).
     const focus = focusOf({
       topology: { laneCurrent: null, activeNode: "design" },
       gateFocus: null,
       blockers: [{ source: "smell:reflect-testlist-defect" }],
     } as Parameters<typeof focusOf>[0]);
-    expect(focus).toEqual({ kind: "escalation", step: "d-hil" });
+    expect(focus).toEqual({ kind: "escalation", step: "d-nav" });
   });
   it("a running step outranks a lingering pending gate", () => {
     expect(f({ lane: "build", step: "b-green" }, "spec", [])).toEqual({ kind: "step", lane: "build", step: "b-green" });

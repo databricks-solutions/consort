@@ -30,6 +30,14 @@ const ISSUE_EVENTS = new Set([
 const TURN_END = new Set(["turn.usage", "phase.end"]);
 export const ROLE_SET = new Set<string>(ROLES);
 
+// A kit raise that recommends a reopen names the owning role in its own remedy text
+// ("consort-reopen-story --from test-strategist"): the spec-defect cap, the escalation triage. That role,
+// not the source keyword, is who fixes it (a spec-defect source otherwise read as the spec-author).
+export function resolverFromRemedy(reason: string | null | undefined): Role | null {
+  const m = /--from ([a-z-]+)/.exec(reason ?? "");
+  return m && ROLE_SET.has(m[1]) ? (m[1] as Role) : null;
+}
+
 // Fallback: infer the fixer role from a blocker's source string by keyword. Used only
 // when Consort hasn't written an explicit .handback file (see readHandbacks).
 export function resolverFor(source: string): Role | null {

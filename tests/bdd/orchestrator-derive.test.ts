@@ -54,6 +54,7 @@ function fakeProbe(facts: Record<string, Partial<Record<keyof StoryArtifactProbe
     greenSupersededFailureAc: () => null,
     specDefectAc: () => null,
     specDefectFromRole: () => "test-strategist",
+    specDefectReopens: () => 0,
     greenUnfixableAc: () => null,
     greenUnfixableDiagnosis: () => undefined,
     // No blocking escalation by default (raise-to-hil routing tested separately).
@@ -321,7 +322,7 @@ describe("deriveDriveState + nextTransition: realistic on-disk situations", () =
     expect(nextTransition(state)).toEqual({ kind: "invoke-role", role: "driver", story: "S1", buildMode: "repair", ac: "AC1" });
   });
 
-  it("build lane: a Navigator-assessed SPEC-DEFECT routes a raise-to-hil recommending the design-lane reopen, NOT a Driver repair", () => {
+  it("build lane: a Navigator-assessed SPEC-DEFECT routes the bounded design-lane reopen, NOT a Driver repair; past the cap it raises", () => {
     const p = pipeline(
       {
         S1: {
@@ -334,17 +335,18 @@ describe("deriveDriveState + nextTransition: realistic on-disk situations", () =
     );
     // The failing test is wrong (unrealistic/flaky), not the code: the probe surfaces the AC via
     // specDefectAc + the recommended re-author role. The drive must NOT route a Driver repair; it
-    // surfaces a raise-to-hil recommending the proportionate build->design go-back.
+    // reopens the story from that role (bounded), and raises with the recommendation past the cap.
     const probe = {
       ...fakeProbe({ S1: { testsWritten: true } }),
       specDefectAc: (s: string) => (s === "S1" ? "AC1" : null),
       specDefectFromRole: () => "test-strategist",
     };
-    const state = deriveDriveState(p, probe, FEATURE);
-    const action = nextTransition(state);
-    expect(action.kind).toBe("raise-to-hil");
-    expect((action as { source: string }).source).toBe("spec-defect");
-    expect((action as { reason: string }).reason).toMatch(/reopen-story --from test-strategist/);
+    const action = nextTransition(deriveDriveState(p, probe, FEATURE));
+    expect(action).toMatchObject({ kind: "reopen-spec-defect", story: "S1", fromRole: "test-strategist" });
+    const capped = nextTransition(deriveDriveState(p, { ...probe, specDefectReopens: () => 2 }, FEATURE));
+    expect(capped.kind).toBe("raise-to-hil");
+    expect((capped as { source: string }).source).toBe("spec-defect");
+    expect((capped as { reason: string }).reason).toMatch(/reopen-story --from test-strategist/);
   });
 
   it("deploy-verify contamination (eligible marker) routes the Navigator ASSESS-DEPLOY turn before re-deploying", () => {

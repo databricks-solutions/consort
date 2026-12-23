@@ -143,7 +143,11 @@ export function useFoldedState(
     // The server's scrubbed fold has LANDED for exactly this playhead → authoritative: the board AND
     // the corpus-scoped `source` (ticker turn ordinals + conversation) are both correct for `at`.
     if (scrub && scrub.key === scrubKey) {
-      return scrub.state.source ? scrub.state : (live.state?.source ? { ...scrub.state, source: live.state.source } : scrub.state);
+      const scoped = scrub.state.source ? scrub.state : (live.state?.source ? { ...scrub.state, source: live.state.source } : scrub.state);
+      // `parallel` is project-level and playhead-INDEPENDENT (see the bridge below): take it from the
+      // LIVE poll, never the one-shot scrub fetch, or a parked playhead keeps the lane set it saw when it
+      // parked (a new sprint's fan-out never reached the board until a reload).
+      return { ...scoped, parallel: live.state?.parallel ?? null };
     }
     // Bridge (mid-drag, before the scoped source lands): fold the board on the CLIENT so it repaints
     // every frame, but BLANK the playhead-scoped `source` bits so the ticker shows the scrubbed events
@@ -151,7 +155,12 @@ export function useFoldedState(
     if (!feed) return live.state;
     const folded = fold(feed.events, snapFor(live.state), at, feature);
     const bridged = live.state?.source ? scrubBridgeSource(live.state.source) : undefined;
-    return bridged ? { ...folded, source: bridged } : folded;
+    // `parallel` (the active fan-out manifest) is a PROJECT-LEVEL, playhead-INDEPENDENT fact – the
+    // `fold()` above doesn't carry it (only the server path attaches it), so carry it from the live
+    // state across the bridge. Without this the board flashes the single-feature "Current sprint"
+    // panel for the frames before the scoped `/api/state?at=` lands.
+    const base = bridged ? { ...folded, source: bridged } : folded;
+    return { ...base, parallel: live.state?.parallel ?? null };
   }, [at, feature, feed, live.state, scrub, scrubKey]);
 
   return { state, connected: live.connected, lastUpdatedAt: live.lastUpdatedAt };

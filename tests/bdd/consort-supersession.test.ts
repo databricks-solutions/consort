@@ -277,3 +277,15 @@ describe("composeAssessedGreenFailure preserves the self-heal counter across the
     expect(out.fixAttempts).toBeUndefined();
   });
 });
+
+describe("composeAssessedGreenFailure keeps the verify's failure output (forensics at the HIL)", () => {
+  it("carries failureOutput from the pre-assess record into the assessed one", () => {
+    const out = composeAssessedGreenFailure(
+      { assessed: false, summary: "GREEN verify FAILED", failureOutput: "E   IndexError: list index out of range\n6 failed, 5 passed" },
+      { diagnosis: "verify DB had no seeded people" },
+    );
+    expect(out.assessed).toBe(true);
+    expect(out.failureOutput).toContain("6 failed, 5 passed");
+    expect(out.diagnosis).toBe("verify DB had no seeded people");
+  });
+});

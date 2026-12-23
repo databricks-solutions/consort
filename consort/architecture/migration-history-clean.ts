@@ -70,7 +70,7 @@ function gitOk(args: string[], cwd: string): boolean {
 }
 
 /** The parent-tier ref: explicit arg, else the first resolvable candidate. */
-function resolveParentRef(projectDir: string, explicit?: string): string | undefined {
+export function resolveParentRef(projectDir: string, explicit?: string): string | undefined {
   if (explicit) return gitOk(["rev-parse", "--verify", "--quiet", explicit], projectDir) ? explicit : undefined;
   return PARENT_CANDIDATES.find((ref) => gitOk(["rev-parse", "--verify", "--quiet", ref], projectDir));
 }

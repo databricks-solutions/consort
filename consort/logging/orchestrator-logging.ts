@@ -100,6 +100,17 @@ export function orchestratorLogEvents(
         { role, level: "info", feature_id, ...turnSettings(ctx, role, phase), event: "phase.start", slots: { phase, ...detail } },
       ];
     }
+    case "integration-heal": {
+      // Rebase-and-revise agent turns: the Navigator's assess-rebase (lights the build lane's review/assess
+      // box) and the Driver's revise-rebase (its squash/revise box). Same handoff + phase.start shape as
+      // an invoke-role, with the mode as the buildMode the dashboard matches on.
+      const role = action.role;
+      const buildMode = action.mode;
+      return [
+        { ...base, event: "handoff", slots: { to_role: role, phase: buildMode, buildMode } },
+        { role, level: "info", feature_id, ...turnSettings(ctx, role, buildMode), event: "phase.start", slots: { phase: buildMode, buildMode } },
+      ];
+    }
     case "surface-gate":
       return [{ ...base, event: "gate.surfaced", slots: { gate: "spec", subject: `story ${story}`, ...withStory } }];
     case "await-acceptance":

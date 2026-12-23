@@ -25,6 +25,9 @@ import {
   verifyFailureDigest,
   classifyDeployVerifyFailure,
   classifyDeployVerifyTestSmell,
+  collectTightenedColumns,
+  tightenedColumnsInFailure,
+  storyBehaviorAcs,
   writeDeployVerifyAssessMarker,
   readDeployVerifyAssessMarker,
   clearDeployVerifyAssessMarker,
@@ -40,6 +43,9 @@ import {
   type EphemeralVerifyOps,
 } from "../../consort/smells/ephemeral-verify.js";
 import { consortEnv } from "../../consort/config/consort-env.js";
+import { featureTestFiles } from "./feature-test-scope.js";
+import { ciFailureForcesFullSuite } from "./ci-failure.js";
+import { readIntegrationMarker } from "./integrate-parent.js";
 
 /** Read the Lakebase project id from the project's .env (LAKEBASE_PROJECT_ID). */
 export function readProjectInstance(projectDir: string): string | undefined {
@@ -851,6 +857,9 @@ export interface DeployArgs {
    * (ensureDeployedAndVerify) is unaffected.
    */
   rejectForeignPort?: boolean;
+  /** Inject for tests: the feature's own test files for the scoped verify (default featureTestFiles).
+   *  undefined => the full suite. A feature deploy reproducing a failed CI run never consults it. */
+  featureTestScope?: (projectDir: string) => string[] | undefined;
 }
 
 /**
@@ -973,6 +982,27 @@ export async function deployToTarget(args: DeployArgs): Promise<DeployResult> {
   // and the migrate died "connection refused" on a branch that was in fact healthy. Resolve the
   // instance from the project here and bind it too, so the pre-serve migrate always mints its DSN.
   const migrateInstance = args.lakebaseBranch ? readProjectInstance(args.projectDir) : undefined;
+  // FEATURE-scoped verify: a story deploy AND the feature deploy run only this feature's own test files
+  // (SFTDD_SCOPE_FILES). The PR's CI is the ONE full cross-feature regression gate. While a CI failure is
+  // being reproduced (ci-failure.json), the feature deploy runs the FULL suite so the self-heal routes
+  // below can classify it. LAKEBASE_CONSORT_STORY_DEPLOY_SCOPE=full runs the full suite everywhere.
+  const scopeOptOut = consortEnv("STORY_DEPLOY_SCOPE") === "full";
+  const ciReproduce =
+    !args.storyId && !!args.consortDir && !!args.featureId && ciFailureForcesFullSuite(args.consortDir, args.featureId);
+  const verifyScope =
+    !scopeOptOut && !ciReproduce ? (args.featureTestScope ?? featureTestFiles)(args.projectDir) : undefined;
+  const verifyLabel = args.storyId ? `story ${args.storyId}` : `feature ${args.featureId ?? ""}`.trim();
+  process.stderr.write(
+    verifyScope
+      ? `consort: ${verifyLabel} deploy verify scoped to ${verifyScope.length} ${args.featureId ?? "feature"} test file(s); the PR's CI runs the full suite\n`
+      : `consort: ${verifyLabel} deploy verify runs the FULL suite (${
+          scopeOptOut
+            ? "LAKEBASE_CONSORT_STORY_DEPLOY_SCOPE=full"
+            : ciReproduce
+            ? "reproducing a failed CI run"
+            : "no feature test scope resolved"
+        })\n`,
+  );
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     // Serve + verify on ONE port (bumped off a foreign :8000 above). The run command binds
@@ -989,6 +1019,7 @@ export async function deployToTarget(args: DeployArgs): Promise<DeployResult> {
     // reviews the story on its own branch. Unset = the ambient env (the per-sprint deploy).
     ...(args.lakebaseBranch ? { LAKEBASE_BRANCH_ID: args.lakebaseBranch } : {}),
     ...(migrateInstance ? { LAKEBASE_PROJECT_ID: migrateInstance } : {}),
+    ...(verifyScope ? { SFTDD_SCOPE_FILES: verifyScope.join(" ") } : {}),
   };
 
   // Migrate the DEPLOYED branch to head BEFORE serving it. Honest-GREEN verify
@@ -1262,13 +1293,22 @@ export async function deployToTarget(args: DeployArgs): Promise<DeployResult> {
             // story-name heuristic). NOTE: a feature that ONLY drops a TABLE (no column) is not yet
             // caught here — a net-dropped-table detector mirroring netColumnActions would extend it.
             const featureDropsSchema = collectDroppedColumns(args.projectDir, DEFAULT_MIGRATION_DIRS).size > 0;
-            if (featureDropsSchema) {
+            // Supersession by TIGHTENING (the mirror of a drop): a migration made a column NOT NULL or
+            // put it under a new FK, and an earlier test's fixture still writes rows without it, so the
+            // failure names that column in a constraint violation. Plausible supersession, not broken
+            // software: same one bounded Navigator assess, whose fix is to SUPPLY the now-required value.
+            const tightenedColumns = tightenedColumnsInFailure(
+              verifyOutput,
+              collectTightenedColumns(args.projectDir, DEFAULT_MIGRATION_DIRS),
+            );
+            if (featureDropsSchema || tightenedColumns.length > 0) {
               const prior = readDeployVerifyAssessMarker(consortDir, args.featureId, args.storyId);
               if (!prior?.assessed) {
                 const droppedColumns = [...collectDroppedColumns(args.projectDir, DEFAULT_MIGRATION_DIRS)];
                 writeDeployVerifyAssessMarker(consortDir, args.featureId, args.storyId, failing, {
                   kind: "supersession",
                   droppedColumns,
+                  tightenedColumns,
                   failureOutput: verifyOutput,
                 });
                 superseded = true;
@@ -1298,10 +1338,100 @@ export async function deployToTarget(args: DeployArgs): Promise<DeployResult> {
                 }
               }
             }
+            // FOURTH signal – BEHAVIOR supersession. A STORY-level deploy-verify runs the whole feature's
+            // suite AFTER this story's own tests already passed, so every failing test here belongs to
+            // ANOTHER story. When this story's acceptance criteria redefine what such an older test pinned
+            // (a message, a status, a response shape), the older assertion is superseded, not broken
+            // software. Spend the SAME one bounded Navigator assess, grounded in THIS story's AC clauses:
+            // it supersedes a test only where an AC defines the new behavior and omits anything else (a
+            // genuine regression), which then escalates on the re-deploy. Feature-ship deploys (no story)
+            // stay on the terminal path: there is no single newer story to adjudicate against.
+            if (!superseded && !testSmell && args.storyId) {
+              const prior = readDeployVerifyAssessMarker(consortDir, args.featureId, args.storyId);
+              const behaviorAcs = storyBehaviorAcs(consortDir, args.featureId, args.storyId);
+              if (!prior?.assessed && behaviorAcs.length > 0) {
+                writeDeployVerifyAssessMarker(consortDir, args.featureId, args.storyId, failing, {
+                  kind: "supersession",
+                  behaviorAcs,
+                  failureOutput: verifyOutput,
+                });
+                superseded = true;
+              }
+            }
           }
         }
       }
-      if (!contamination && !superseded && !testSmell) {
+      // FIFTH signal – DEPENDENCE (the inverse of contamination), FEATURE-SCOPED story deploys only. The
+      // story deploy ran only this feature's test files (SFTDD_SCOPE_FILES) on a clean baseline, so a test
+      // that leans on rows ANOTHER feature's tests created (instead of seeding its own) fails here while it
+      // passed every full-suite run. Runner-agnostic (Playwright/Vitest failures carry no pytest node-id, so
+      // the routes above never see them): re-run the SAME verify ONCE unscoped; if it PASSES, the scoped
+      // failure is dependence, not broken software, and takes the one-shot assess -> refactor route (the
+      // test seeds and owns its state). Still failing unscoped = genuine: the terminal HIL below.
+      let dependence = false;
+      if (!contamination && !superseded && !testSmell && verifyScope && reachableNow && cfg.verify && args.featureId && args.storyId) {
+        const prior = readDeployVerifyAssessMarker(consortDir, args.featureId, args.storyId);
+        if (!prior?.assessed) {
+          const { SFTDD_SCOPE_FILES: _scoped, ...unscopedEnv } = env;
+          process.stderr.write(
+            `consort: story ${args.storyId} scoped deploy verify failed; re-running it UNSCOPED once to tell dependence (a test relying on other tests' rows) from a regression...\n`,
+          );
+          const full = await runVerifyMaybeEphemeral(
+            args.runVerify ?? defaultRunVerify,
+            cfg.verify,
+            args.projectDir,
+            unscopedEnv,
+            args.lakebaseBranch,
+            args.now ?? (() => new Date()),
+          );
+          if (full.passed) {
+            const digest = verifyFailureDigest(verifyOutput);
+            writeDeployVerifyAssessMarker(consortDir, args.featureId, args.storyId, digest, {
+              kind: "dependence",
+              failureOutput: verifyOutput,
+            });
+            dependence = true;
+          }
+        }
+      }
+      // SIXTH signal – INTEGRATION (rebase-and-revise), FEATURE deploys only. The feature was just rebased
+      // onto a parent tier that moved on (features/<F>/integration.json status "integrated"), so this full
+      // suite is the FIRST run of this feature's code together with the features merged into the parent
+      // since it forked. A failure here is an integration break (a test-data collision across features, or
+      // a real behavior conflict), not a regression of either feature alone: route ONE Navigator assess +
+      // Driver revise (product code allowed), then re-deploy. Runner-agnostic (digest, not pytest ids).
+      let integration = false;
+      if (!contamination && !superseded && !testSmell && !dependence && !args.storyId && reachableNow && cfg.verify && args.featureId) {
+        const integ = readIntegrationMarker(consortDir, args.featureId);
+        const prior = readDeployVerifyAssessMarker(consortDir, args.featureId, undefined);
+        if (integ?.status === "integrated" && !prior?.assessed) {
+          writeDeployVerifyAssessMarker(consortDir, args.featureId, undefined, verifyFailureDigest(verifyOutput), {
+            kind: "integration",
+            failureOutput: verifyOutput,
+          });
+          integration = true;
+        }
+      }
+      // SEVENTH signal – TEST DESIGN, FEATURE deploys only. A genuine failure (none of the routes above) in a
+      // test THIS feature authored can be a test that cannot own its state or rests on a false premise (an
+      // E2E that locates "imported" rows the verify DB never holds), on a correct app. Spend ONE Navigator
+      // assess: it re-authors a test only where the app is correct, and OMITS a genuine regression, which
+      // then stays red and escalates on the re-deploy (the one-shot bound below).
+      let testDesign = false;
+      if (!contamination && !superseded && !testSmell && !dependence && !integration && !args.storyId && reachableNow && cfg.verify && args.featureId) {
+        const prior = readDeployVerifyAssessMarker(consortDir, args.featureId, undefined);
+        const digest = verifyFailureDigest(verifyOutput);
+        const own = ((args.featureTestScope ?? featureTestFiles)(args.projectDir) ?? []).map((f) => f.split("/").pop() ?? f);
+        const authored = digest.filter((line) => own.some((b) => line.includes(b)));
+        if (!prior?.assessed && authored.length > 0) {
+          writeDeployVerifyAssessMarker(consortDir, args.featureId, undefined, authored, {
+            kind: "test-design",
+            failureOutput: verifyOutput,
+          });
+          testDesign = true;
+        }
+      }
+      if (!contamination && !superseded && !testSmell && !dependence && !integration && !testDesign) {
         // Carry FORENSICS into the terminal escalation — the case that needs a HUMAN. A CLIENT (vitest)
         // or Playwright failure yields no pytest-shaped node-id, so the self-heal block above was skipped
         // (failing.length===0) AND the record used to name no test; the kit's own blind output-tail then

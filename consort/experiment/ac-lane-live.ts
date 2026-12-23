@@ -16,6 +16,7 @@
 // AC's diff); deploy-verify + accept are story-close, post-merge, on the resumed
 // normal drive.
 
+import { stopLaneServers } from "./lane-servers.js";
 import { spawn, execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { appendFileSync, createWriteStream, mkdirSync, writeFileSync, existsSync, cpSync, rmSync } from "node:fs";
@@ -304,6 +305,7 @@ export async function runParallelAcLanesLive(args: ParallelAcLanesLiveArgs): Pro
   try {
     const wt = execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: args.projectDir, encoding: "utf8" });
     for (const m of wt.matchAll(/^worktree (.*ac-lane-[^\n]*)$/gm)) {
+      stopLaneServers(m[1]);
       try { execFileSync("git", ["worktree", "remove", "--force", m[1]], { cwd: args.projectDir, stdio: "ignore" }); }
       catch { try { rmSync(m[1], { recursive: true, force: true }); } catch { /* */ } }
     }

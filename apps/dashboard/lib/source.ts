@@ -27,6 +27,7 @@
 // the plan's §2 capability matrix, in code.
 
 import { emptyState, fold } from "./reducer";
+import { readLaneManifest } from "./consort";
 // Type-only (erased at runtime), so importing from ./sources/replay here introduces no runtime
 // import cycle even though replay.ts imports this module's DashboardSource.
 import type { ParsedTranscript, TurnDetail } from "./sources/replay";
@@ -219,6 +220,9 @@ export function readSource(
   pinnedFeature?: string | null,
 ): { events: AgentLogEvent[]; state: DashboardState } {
   const generatedAt = new Date().toISOString();
+  // The CURRENT parallel fan-out (if any) is a project-level live fact, independent of the log
+  // playhead/source – read it once here so EVERY source (live + replay) carries the swimlane signal.
+  const parallel = readLaneManifest();
 
   if (!source.available()) {
     return {
@@ -226,6 +230,7 @@ export function readSource(
       state: {
         ...emptyState(source.describe(), generatedAt),
         error: source.unavailableReason() ?? "source unavailable",
+        parallel,
       },
     };
   }
@@ -236,6 +241,6 @@ export function readSource(
   // reaches only the fold — it re-scopes which feature is shown, not what is read from disk.
   return {
     events,
-    state: fold(events, source.snapshot(events, generatedAt, upTo), upTo, pinnedFeature),
+    state: { ...fold(events, source.snapshot(events, generatedAt, upTo), upTo, pinnedFeature), parallel },
   };
 }

@@ -42,7 +42,7 @@ function fmtElapsed(ms: number): string {
 //      the lane still shows its reached steps, just with no pulsing one.
 
 const STEP_W = 104;
-const STEP_H = 68; // tall enough for the agent card: label + sub + model·effort·turns + duration
+const STEP_H = 56; // compact agent card: label + sub + model·effort·turns + duration (text reflowed below)
 const GAP = 30;
 // Body-text size for the step card's sub-title + the model·effort·turns metric + the duration
 // (the card TITLE stays 9/bold above them). One knob so the card body reads at one size.
@@ -52,7 +52,17 @@ const STEP_BODY_FONT = 8.5;
 // values pass through. Keeps the metric legible without spilling past the card edge.
 const EFFORT_ABBREV: Record<string, string> = { minimal: "min", medium: "med", xhigh: "xhi" };
 const PAD = 14;
-const BACK_LANE_H = 34; // vertical room under the row for back-edges
+const BACK_LANE_H = 28; // vertical room under the row for back-edges (labeled dip + its text)
+
+// Deploy self-heal steps that are NOT drawn as their own boxes: they COLLAPSE into the release-engineer
+// box they recover (driver Scope-deploy -> Deploy; navigator Assess-deploy -> Verify). When the run is in
+// one of these states the HOST box flashes in the collapsed step's ROLE colour (so "a driver / navigator
+// is being invoked" still reads, without a separate box). The log events + topology match rules are
+// unchanged – only the rendering collapses. Keyed by the collapsed step id -> { host box, role to flash }.
+const COLLAPSE: Record<string, { host: string; role: string }> = {
+  "dp-refactor": { host: "dp-deploy", role: "driver" }, // Scope-deploy -> Deploy
+  "dp-assess": { host: "dp-verify", role: "navigator" }, // Assess-deploy -> Verify
+};
 
 // Which lifecycle node each lane sits inside, and which node's arrival proves the lane is
 // finished. The lane's own step predicates cannot answer either question: `b-perm` only lights
@@ -88,7 +98,37 @@ type StepState = "current" | "gate-current" | "escalation-current" | "base";
 // The single opacity every non-current (`base`) dot renders at. One level — not a dim/faint split.
 const BASE_OPACITY = 0.3;
 
-export function LaneGraph({ state, onOpenRole }: { state: DashboardState; onOpenRole?: (role: string, stepId: string) => void }) {
+/** The BUILD lane's fixed slots (row, col): the happy path, then the Driver's failure branches (repair,
+ *  permissive-green, and the rebase squash/revise) after refactor, then the acceptance gate. Every
+ *  drawn build step MUST have a slot: an unplaced step falls back to [0,0] and draws ON TOP of b-red
+ *  (it hid the Navigator's RED box when b-rebase was added). Raise-to-HIL (b-hil) is not drawn. */
+/** Where each down-line leaves the build review/assess/rebase box's bottom edge (fraction of its width):
+ *  equidistant, in left-to-right target order (regression, supersession, rebase, accept). */
+const REVIEW_DROP: Record<string, number> = { "b-repair": 0.2, "b-perm": 0.4, "b-rebase": 0.6, "b-accept": 0.8 };
+
+export const BUILD_LANE_GRID: Record<string, [number, number]> = {
+  "b-red": [0, 0], "b-green": [0, 1], "b-review": [0, 2], "b-refactor": [0, 3],
+  "b-repair": [0, 4], "b-perm": [0, 5], "b-rebase": [0, 6], "b-accept": [0, 7],
+};
+
+export function LaneGraph({
+  state,
+  onOpenRole,
+  scope = "sprint",
+  collapsedLanes,
+  onLaneCollapse,
+}: {
+  state: DashboardState;
+  onOpenRole?: (role: string, stepId: string) => void;
+  // "sprint" (default) shows all lanes; "feature" drops the sprint-level PLAN lane (a feature's lanes
+  // are design/build/deploy); "planning" shows ONLY the PLAN lane (the sprint-level intake/plan agents).
+  scope?: "sprint" | "feature" | "planning";
+  // CONTROLLED collapse (optional): a parent persists each lane's collapsed state (keyed by laneId) so
+  // it survives remounts – e.g. re-opening a feature track or scrubbing. Absent → each lane keeps its
+  // own local collapse state (the single-board default, unchanged).
+  collapsedLanes?: Record<string, boolean>;
+  onLaneCollapse?: (laneId: string, collapsed: boolean) => void;
+}) {
   // ONE source of truth for EVERY highlight (see CARD-LIGHTING-DESIGN.md): the fold view → the one
   // locus. The glowing card, the active-lane panel, AND the lifecycle spine all read this same locus
   // (via `locusFocus`), so they can never disagree — a card cannot glow in one lane while the panel
@@ -98,12 +138,21 @@ export function LaneGraph({ state, onOpenRole }: { state: DashboardState; onOpen
   const focus = locusFocus(foldView); // the locus re-expressed as a Focus — the one highlight key
   const cardStates = deriveCardStates(foldView);
   const currentStep = focus.kind === "step" ? focus.step : null;
+  // The step an open escalation was raised FROM (the red-flashing source). When that source is a
+  // COLLAPSED deploy step (dp-assess / dp-refactor, which have no box of their own), the escalation
+  // must flash the HOST box (dp-verify / dp-deploy) red – else a deploy-verify raise-to-HIL shows no
+  // HIL anywhere. A non-collapsed escalation step (e.g. dp-pr, b-review) already lights via cardStates.
+  const escStep = focus.kind === "escalation" ? focus.step : null;
   // The per-lane sub-graph lights nodes by the CURRENT pass's traversal (reachedThisPass); each lane
   // gets its own pass-scoped subset below so a build lane with nothing reached reads 0/not-started.
   const reachedPass = foldView.reachedThisPass;
+  // Scope the lanes: a feature view drops the sprint-level PLAN lane (planning creates features; not a
+  // feature's own work); a planning view shows ONLY the plan lane (the sprint-level intake/plan agents).
+  const laneIds =
+    scope === "feature" ? LANE_IDS.filter((id) => id !== "plan") : scope === "planning" ? LANE_IDS.filter((id) => id === "plan") : LANE_IDS;
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-      {LANE_IDS.map((laneId) => (
+      {laneIds.map((laneId) => (
         <LanePanel
           key={laneId}
           laneId={laneId}
@@ -115,8 +164,11 @@ export function LaneGraph({ state, onOpenRole }: { state: DashboardState; onOpen
           // this pass still reads 0/not-started while design is lit.
           done={new Set(WORKFLOW.lanes[laneId].steps.filter((s) => reachedPass.has(s.id)).map((s) => s.id))}
           currentStep={currentStep}
+          escStep={escStep}
           state={state}
           onOpenRole={onOpenRole}
+          collapsed={collapsedLanes?.[laneId]}
+          onCollapsedChange={onLaneCollapse ? (c) => onLaneCollapse(laneId, c) : undefined}
         />
       ))}
     </div>
@@ -128,22 +180,36 @@ function LanePanel({
   lane,
   done,
   currentStep,
+  escStep,
   cardStates,
   focus,
   state,
   onOpenRole,
+  collapsed: controlledCollapsed,
+  onCollapsedChange,
 }: {
   laneId: LaneId;
   lane: Lane;
   done: Set<string>;
   currentStep: string | null;
+  escStep: string | null;
   cardStates: Map<string, CardState>;
   focus: Focus; // the LOCUS as a Focus (see LaneGraph) — the one highlight key, NOT raw state.focus
   state: DashboardState;
   onOpenRole?: (role: string, stepId: string) => void;
+  // CONTROLLED collapse (optional, from a parent that persists it). Absent → local state (default).
+  collapsed?: boolean;
+  onCollapsedChange?: (collapsed: boolean) => void;
 }) {
-  // Each lane card collapses to just its header (name · status · dot strip) on a header click.
-  const [collapsed, setCollapsed] = useState(false);
+  // Each lane card collapses to just its header (name · status · dot strip) on a header click. Local
+  // state unless the parent controls it (then the parent persists it across remounts/scrub).
+  const [localCollapsed, setLocalCollapsed] = useState(false);
+  const collapsed = controlledCollapsed ?? localCollapsed;
+  const toggleCollapsed = () => {
+    const next = !collapsed;
+    if (onCollapsedChange) onCollapsedChange(next);
+    else setLocalCollapsed(next);
+  };
   // HUMAN gates are excluded from the ratio — a HITL checkpoint is not a work step. Most have no
   // match (never light); the backlog gate DOES carry a match (it lights from the author-requests
   // events), so exclude human gates by (gate && role === null), which catches it too. The automated
@@ -221,7 +287,7 @@ function LanePanel({
       }}
     >
       <div
-        onClick={() => setCollapsed((c) => !c)}
+        onClick={toggleCollapsed}
         title={collapsed ? "Expand lane" : "Collapse lane"}
         style={{
           width: "100%",
@@ -276,10 +342,19 @@ function LanePanel({
               // one card is a current-* (it flashes, full opacity); every other is `base`, rendered at
               // ONE uniform opacity. No dim/faint/done gradations.
               const cs = cardStates.get(s.id) ?? "base";
-              const current = cs !== "base";
+              // When the current locus is a COLLAPSED deploy step hosted by THIS dot, flash it in the
+              // collapsed step's role colour (driver/navigator invoked), even though the box's own role
+              // differs – the host box has no separate dot otherwise.
+              const collapsedHere = currentStep && COLLAPSE[currentStep]?.host === s.id ? COLLAPSE[currentStep] : null;
+              // An escalation raised from a COLLAPSED step flashes its HOST dot red (same as the box).
+              const escCollapsedHere = escStep && COLLAPSE[escStep]?.host === s.id;
+              const current = escCollapsedHere || collapsedHere != null || cs !== "base";
               const flash = current;
-              const dotColor =
-                cs === "current-escalation"
+              const dotColor = escCollapsedHere
+                ? "var(--status-critical)"
+                : collapsedHere
+                ? colorForRole(collapsedHere.role)
+                : cs === "current-escalation"
                   ? "var(--status-critical)"
                   : cs === "current-gate"
                     ? "var(--status-gate)"
@@ -306,8 +381,9 @@ function LanePanel({
                 />
               );
             };
-            // Raise-to-HIL steps are escalation terminals, not part of the lane's normal cast — no dot.
-            const steps = lane.steps.filter((s) => !s.escalation);
+            // No dot for raise-to-HIL terminals (escalation) or collapsed deploy steps (they fold into
+            // their host box's dot, recoloured above when active).
+            const steps = lane.steps.filter((s) => !s.escalation && !COLLAPSE[s.id]);
             if (laneId === "deploy") {
               const deploySteps = steps.filter((s) => !PROMOTE_STEP_IDS.has(s.id));
               const promoteSteps = steps.filter((s) => PROMOTE_STEP_IDS.has(s.id));
@@ -341,7 +417,7 @@ function LanePanel({
 
       {collapsed ? null : (
         <div style={{ borderTop: `1px solid var(--border-default)`, padding: "10px 12px" }}>
-          <LaneSvg laneId={laneId} lane={lane} done={done} currentStep={currentStep} cardStates={cardStates} state={state} onOpenRole={onOpenRole} />
+          <LaneSvg laneId={laneId} lane={lane} done={done} currentStep={currentStep} escStep={escStep} cardStates={cardStates} state={state} onOpenRole={onOpenRole} />
         </div>
       )}
     </div>
@@ -351,13 +427,14 @@ function LanePanel({
 // --------------------------------------------------------------------------- the graph
 
 const ROW_GAP = 54; // vertical room between the build lane's two rows, for the connecting arrows + labels
-const TOP_LANE = 24; // headroom ABOVE row 0 so a backward loop arc (REVIEW→RED) is not cropped
+const TOP_LANE = 16; // headroom ABOVE row 0 so a backward loop arc (REVIEW→RED) is not cropped
 
 function LaneSvg({
   laneId,
   lane,
   done,
   currentStep,
+  escStep,
   cardStates,
   state,
   onOpenRole,
@@ -366,6 +443,7 @@ function LaneSvg({
   lane: Lane;
   done: Set<string>;
   currentStep: string | null;
+  escStep: string | null;
   cardStates: Map<string, CardState>;
   state: DashboardState;
   onOpenRole?: (role: string, stepId: string) => void;
@@ -379,13 +457,12 @@ function LaneSvg({
     pos.set(id, { x: PAD + col * (STEP_W + GAP), y: 0, row, col });
   let nRows: number;
   if (laneId === "build") {
-    const grid: Record<string, [number, number]> = {
-      "b-red": [0, 0], "b-green": [0, 1], "b-review": [0, 2], "b-refactor": [0, 3], "b-accept": [0, 4],
-      // The review/assess fan-out (verify-fail outcomes) drops to row 1 under b-review (col 2).
-      "b-repair": [1, 1], "b-perm": [1, 2], "b-hil": [1, 3],
-    };
-    lane.steps.forEach((s) => place(s.id, ...(grid[s.id] ?? [0, 0])));
-    nRows = 2;
+    // ONE horizontal row: the driver's repair + permissive-green are drawn AFTER refactor (not a 2nd
+    // row), reached by the Navigator's yellow branch arms (review -> repair / perm), and perm flows to
+    // the acceptance gate. Raise-to-HIL (b-hil) is not drawn – a raise flashes its SOURCE step red.
+    const grid = BUILD_LANE_GRID;
+    lane.steps.filter((s) => !s.escalation).forEach((s) => place(s.id, ...(grid[s.id] ?? [0, 0])));
+    nRows = 1;
   } else if (laneId === "deploy") {
     // The combined ship lane, also a 3-row grid. Row 0 is the happy path with a one-column GAP
     // (col 3) between the Deploy section (dp-deploy…dp-gate) and the Promote section (dp-pr…
@@ -394,31 +471,24 @@ function LaneSvg({
     // Row 1 is the deploy-verify self-heal: dp-assess under dp-verify, dp-refactor to its left, and
     // the raise-to-HIL terminal (dp-hil) to the RIGHT of dp-assess (so assess→HIL reads as a straight
     // same-row edge). Two rows total.
+    // ONE row. The self-heal (dp-refactor Scope-deploy, dp-assess Assess-deploy) COLLAPSES into the
+    // Deploy + Verify boxes (those states flash the box in the driver/navigator colour; see COLLAPSE),
+    // and the recovery loop is the yellow dashed verify -> deploy "re-deploy" back-edge. Raise-to-HIL
+    // terminals (dp-hil, dp-promote-hil) are not drawn (a raise flashes its source step red).
     const grid: Record<string, [number, number]> = {
       "dp-deploy": [0, 0], "dp-verify": [0, 1], "dp-gate": [0, 2],
       "dp-pr": [0, 4], "dp-ci": [0, 5], "dp-promgate": [0, 6], "dp-merge": [0, 7],
-      "dp-refactor": [1, 0], "dp-assess": [1, 1], "dp-hil": [1, 2],
-      "dp-promote-hil": [1, 5],
     };
-    lane.steps.forEach((s) => place(s.id, ...(grid[s.id] ?? [0, 0])));
-    nRows = 2;
+    lane.steps.filter((s) => !s.escalation && !COLLAPSE[s.id]).forEach((s) => place(s.id, ...(grid[s.id] ?? [0, 0])));
+    nRows = 1;
   } else {
-    // Every other lane: the main steps run along row 0 in declared order; a raise-to-HIL escalation
-    // terminal DROPS to row 1, aligned to the COLUMN of the node that raises it (its backEdge
-    // source), so it sits directly under that node (p-hil under author-requests, d-hil under the
-    // Navigator reflect). A lane with no escalation stays a single row.
+    // Every other lane: the main steps run along row 0 in declared order. Raise-to-HIL escalation
+    // terminals are NOT drawn as their own box – a raise flashes its SOURCE step red (escalationStepId,
+    // e.g. d-nav for a design escalate) + the orchestrator shows the notes – so the lane stays a single
+    // row with no dedicated HIL box.
     const mainSteps = lane.steps.filter((s) => !s.escalation);
-    const colOf = new Map<string, number>();
-    mainSteps.forEach((s, c) => {
-      place(s.id, 0, c);
-      colOf.set(s.id, c);
-    });
-    const escalations = lane.steps.filter((s) => s.escalation);
-    escalations.forEach((s) => {
-      const raiser = lane.backEdges.find(([, to]) => to === s.id)?.[0];
-      place(s.id, 1, raiser !== undefined ? (colOf.get(raiser) ?? 0) : 0);
-    });
-    nRows = escalations.length > 0 ? 2 : 1;
+    mainSteps.forEach((s, c) => place(s.id, 0, c));
+    nRows = 1;
   }
   const maxCol = Math.max(0, ...[...pos.values()].map((p) => p.col));
 
@@ -429,28 +499,45 @@ function LaneSvg({
   let hasAbove = false;
   let hasBelow = false;
   let belowLabeled = false; // a below arc that carries a text label needs extra room for it
+  let maxBelowSpan = 0; // deepest forward below-arc (# boxes it spans) – forward arcs stagger by span
+  const spanBetween = (p: { row: number; col: number }, q: { row: number; col: number }) =>
+    [...pos.values()].filter((v) => v.row === p.row && v.col > p.col && v.col < q.col).length;
   const considerArc = (from: string, to: string, label?: string) => {
     const p = pos.get(from);
     const q = pos.get(to);
     if (!p || !q || p.row !== q.row) return;
     if (q.col < p.col) {
-      if (p.row === 0 && nRows > 1) hasAbove = true;
+      // An unlabeled backward hop (the build next-cycle loop) arcs to the TOP; a labeled branch
+      // back-edge (design revise) arcs below.
+      if (!label) hasAbove = true;
       else {
         hasBelow = true;
-        if (label) belowLabeled = true;
+        belowLabeled = true;
       }
-    } else if (q.col > p.col && [...pos.values()].some((v) => v.row === p.row && v.col > p.col && v.col < q.col)) {
-      hasBelow = true;
-      if (label) belowLabeled = true;
+    } else if (q.col > p.col) {
+      const between = spanBetween(p, q);
+      if (between > 0) {
+        hasBelow = true;
+        if (label) belowLabeled = true;
+        maxBelowSpan = Math.max(maxBelowSpan, between);
+      }
     }
   };
   lane.edges.forEach(([f, t]) => considerArc(f, t));
-  lane.backEdges.forEach(([f, t, label]) => considerArc(f, t, label));
+  lane.backEdges.forEach(([f, t, label]) => {
+    // The design lane's d-nav → d-spec "revise" back-edge is NOT drawn as an arc – it is the amber
+    // revise BUS below the row (its own `busBand`). Counting it here too would double-reserve a whole
+    // labeled-arc band (the old reason the design lane towered over the others), so skip it.
+    if (laneId === "design" && f === "d-nav" && t === "d-spec") return;
+    considerArc(f, t, label);
+  });
   const topLane = hasAbove ? TOP_LANE : 8;
-  // A labeled below arc (design's "revise on findings") needs the full band; an unlabeled one
-  // (deploy's assess→refactor) only needs room for the ~16px dip — so deploy doesn't carry the
-  // label's dead space; a lane with no below arc reserves almost nothing.
-  const backLaneH = hasBelow ? (belowLabeled ? BACK_LANE_H : 20) : 8;
+  // A labeled below arc needs the full band; an unlabeled one only needs room for the ~16px dip.
+  // Forward arcs stagger deeper by span (the assess fan-out: review -> repair / perm / accept), so
+  // reserve for the deepest. The design revise BUS gets its own fixed band (up-arrows + label below).
+  const belowStagger = maxBelowSpan > 1 ? (maxBelowSpan - 1) * 12 : 0;
+  const busBand = laneId === "design" ? 30 : 0;
+  const backLaneH = (hasBelow ? (belowLabeled ? BACK_LANE_H : 20) : 8) + belowStagger + busBand;
   for (const p of pos.values()) p.y = PAD + topLane + p.row * (STEP_H + ROW_GAP);
 
   const width = PAD * 2 + (maxCol + 1) * STEP_W + maxCol * GAP;
@@ -532,17 +619,24 @@ function LaneSvg({
         lx = (p.x + STEP_W + q.x) / 2;
         ly = cy(from) - 4;
       } else {
-        const yy = p.y + STEP_H + 14;
-        d = `M ${cx(from)} ${p.y + STEP_H} V ${yy} H ${cx(to)} V ${q.y + STEP_H}`;
-        lx = (cx(from) + cx(to)) / 2;
-        ly = yy + 9;
+        // Stagger by span: a longer forward arc (more boxes under it) sits deeper, so the assess
+        // fan-out lines (review -> repair / perm / accept) don't stack at one depth. AND stagger the
+        // DOWN-line across the source box (dropFrac) so the siblings don't share one vertical either.
+        const between = spanBetween(p, q);
+        const yy = p.y + STEP_H + 14 + (between - 1) * 12;
+        const dropX = p.x + STEP_W * (o.dropFrac ?? 0.5);
+        d = `M ${dropX} ${p.y + STEP_H} V ${yy} H ${cx(to)} V ${q.y + STEP_H}`;
+        lx = (dropX + cx(to)) / 2;
+        // Label just ABOVE its own run: below it, the label sat on the next (deeper) fan-out line and
+        // read as that line's label. The 12px stagger leaves room for it under the line above.
+        ly = yy - 2;
       }
     } else if (sameRow) {
       // Backward same-row loop. In a multi-row lane, row 0's loop (REVIEW→RED) arcs ABOVE, into the
       // TOP_LANE headroom (never crossing the row below); a single-row lane's loop (design's
       // navigator→spec-author revise) arcs BELOW, into the reserved BACK_LANE_H. Either way it stays
       // inside the viewBox – the crop was a backward arc routed to a negative y.
-      const above = p.row === 0 && nRows > 1;
+      const above = !o.branch; // the next-cycle loop (non-branch) arcs to the TOP; a branch revise below
       const yy = above ? p.y - 16 : p.y + STEP_H + 16;
       d = `M ${cx(from)} ${above ? p.y : p.y + STEP_H} V ${yy} H ${cx(to)} V ${above ? q.y : q.y + STEP_H}`;
       lx = (cx(from) + cx(to)) / 2;
@@ -656,8 +750,11 @@ function LaneSvg({
           </g>
         ) : null}
 
-        {lane.edges.map(([from, to]) => edge(from, to, {}))}
-        {lane.backEdges.map((be) =>
+        {lane.edges.map(([from, to]) => edge(from, to, { dropFrac: from === "b-review" && to === "b-accept" ? REVIEW_DROP["b-accept"] : undefined }))}
+        {/* The design revise is drawn as a BUS (below), not a single arc, so skip its back-edge here. */}
+        {lane.backEdges
+          .filter((be) => !(laneId === "design" && be[0] === "d-nav" && be[1] === "d-spec"))
+          .map((be) =>
           edge(be[0], be[1], {
             branch: true,
             label: be[2],
@@ -671,24 +768,64 @@ function LaneSvg({
                     ? "left"
                     : undefined
                 : undefined,
-            // Spread the build review/assess→ fan-out: regression drops at 1/3 across the box, genuine
-            // at 2/3, so their down-lines (and arrows) sit apart from supersession's centred drop.
-            dropFrac:
-              be[0] === "b-review" && be[1] === "b-repair"
-                ? 1 / 3
-                : be[0] === "b-review" && be[1] === "b-hil"
-                  ? 2 / 3
-                  : undefined,
+            // Spread the build review/assess/rebase fan-out evenly across review's bottom edge so no two
+            // down-lines share a vertical (REVIEW_DROP); with the span-depth stagger the four lines separate.
+            dropFrac: be[0] === "b-review" ? REVIEW_DROP[be[1]] : undefined,
             // Supersession's centred drop sits its label BELOW the horizontal fan-out lines so it
             // doesn't collide with the regression/genuine labels above.
             labelBelow: be[0] === "b-review" && be[1] === "b-perm",
           }),
         )}
 
-        {lane.steps.map((s) => {
-          // For the CURRENT step, surface the elapsed working time. Only the current step needs it,
-          // so the lookup + Date.now() cost is paid once per lane.
-          const agent = s.id === currentStep && s.role ? state.agents.find((a) => a.role === s.role) : undefined;
+        {/* DESIGN revise bus: the Navigator can send the design back to ANY earlier role on findings, so
+            instead of one arrow it drops to a horizontal amber dashed BUS below the row with an up-arrow
+            into each role box (spec-author, UX, architect, DBA, test-strategist). */}
+        {laneId === "design" &&
+          (() => {
+            const nav = pos.get("d-nav");
+            if (!nav) return null;
+            // Every role-bearing design step the navigator can revise back to – EXCLUDING the first
+            // spec-author box (d-breakdown, the initial breakdown): revise targets the authors from the
+            // spec onward, not the breakdown.
+            const roles = lane.steps.filter(
+              (s) => s.role && s.id !== "d-nav" && s.id !== "d-breakdown" && pos.has(s.id) && pos.get(s.id)!.col < nav.col,
+            );
+            if (roles.length === 0) return null;
+            const busY = Math.max(...roles.map((s) => pos.get(s.id)!.y + STEP_H), nav.y + STEP_H) + 16;
+            const leftX = Math.min(...roles.map((s) => cx(s.id)));
+            const amber = "var(--status-warning)";
+            const dash = { fill: "none" as const, stroke: amber, strokeWidth: 1.5, strokeDasharray: "4 3", opacity: 0.85 };
+            return (
+              <g>
+                {/* the Navigator feeds the bus, then the bus runs back under every role */}
+                <path d={`M ${cx("d-nav")} ${nav.y + STEP_H} V ${busY} H ${leftX}`} {...dash} />
+                {/* one up-arrow into each role box the navigator can revise back to */}
+                {roles.map((s) => (
+                  <path key={s.id} d={`M ${cx(s.id)} ${busY} V ${pos.get(s.id)!.y + STEP_H + 4}`} {...dash} markerEnd="url(#lg-arrow-branch)" />
+                ))}
+                <text x={(cx("d-nav") + leftX) / 2} y={busY + 11} textAnchor="middle" fontSize={8.5} fill="var(--status-warning-text)">
+                  revise on findings
+                </text>
+              </g>
+            );
+          })()}
+
+        {lane.steps.filter((s) => !s.escalation && !COLLAPSE[s.id]).map((s) => {
+          // When the current locus is a COLLAPSED deploy step hosted by THIS box, force the box
+          // "current" and flash it in the collapsed step's role (driver/navigator being invoked) – the
+          // step has no box of its own. (Raise-to-HIL terminals aren't drawn either; a raise flashes its
+          // source step red; see escalationStepId.)
+          const collapsedHere = currentStep && COLLAPSE[currentStep]?.host === s.id ? COLLAPSE[currentStep] : null;
+          // An ESCALATION raised from a collapsed step flashes its HOST box RED (the collapsed step has
+          // no box). This is why a deploy-verify raise-to-HIL (source dp-assess → host dp-verify) lights.
+          const escCollapsedHere = escStep && COLLAPSE[escStep]?.host === s.id;
+          const boxState: StepState = escCollapsedHere ? "escalation-current" : collapsedHere ? "current" : stepState(s, cardStates);
+          const flashRole = escCollapsedHere ? null : collapsedHere?.role ?? null;
+          // Elapsed / metrics follow the role actually working the box: the collapsed step's role + id
+          // while it hosts a collapse, else the box's own step.
+          const metaId = collapsedHere ? currentStep! : s.id;
+          const metaRole = flashRole ?? (s.id === currentStep ? s.role : null);
+          const agent = metaRole ? state.agents.find((a) => a.role === metaRole) : undefined;
           const elapsed = agent?.turnStartTs ? fmtElapsed(Math.max(0, Date.now() - Date.parse(agent.turnStartTs))) : null;
           return (
             <StepBox
@@ -696,11 +833,14 @@ function LaneSvg({
               step={s}
               x={pos.get(s.id)!.x}
               y={pos.get(s.id)!.y}
-              state={stepState(s, cardStates)}
-              // Metrics only for a step the CURRENT pass has reached (or the running one). A node
-              // not yet traversed this pass shows NO metrics — never last cycle's model/cost/turns
-              // (laneStepMeta is run-cumulative), so it reads as pending everywhere.
-              meta={done.has(s.id) || s.id === currentStep ? state.laneStepMeta?.[s.id] ?? null : null}
+              state={boxState}
+              flashRole={flashRole}
+              // Show the per-step metric whenever the step has EVER run: `laneStepMeta` only has an
+              // entry for a step that matched a phase.start (and its turns are cumulative), so a step
+              // that ran in an EARLIER cycle – the navigator's review/assess, the driver's refactor –
+              // still shows its model·turns even when the current partial cycle has not re-reached it.
+              // A step that never ran has no entry, so it still reads pending (no metric).
+              meta={state.laneStepMeta?.[metaId] ?? null}
               elapsed={elapsed}
               onOpenRole={onOpenRole}
             />
@@ -773,6 +913,7 @@ function StepBox({
   x,
   y,
   state,
+  flashRole,
   meta,
   elapsed,
   onOpenRole,
@@ -781,6 +922,9 @@ function StepBox({
   x: number;
   y: number;
   state: StepState;
+  // When set, the "current" glow/tint uses THIS role's colour instead of the step's own – a collapsed
+  // deploy step (Scope-deploy/Assess-deploy) flashing its host box (Deploy/Verify) in driver/navigator.
+  flashRole?: string | null;
   meta?: LaneStepMeta | null;
   elapsed?: string | null; // current step only: formatted time since the turn started
   onOpenRole?: (role: string, stepId: string) => void;
@@ -798,10 +942,12 @@ function StepBox({
   const gateWaiting = state === "gate-current"; // the parked human gate
   const escalationActive = state === "escalation-current"; // the escalation the run is parked on
   const highlighted = active || gateWaiting || escalationActive;
+  // The active glow colour: a collapsed step's `flashRole` (driver/navigator invoked in the host box)
+  // wins over the box's own role; else the step's role; else accent for a roleless step.
+  const activeRole = flashRole ?? step.role;
+  const activeColor = activeRole ? colorForRole(activeRole) : "var(--status-accent)";
   const stroke = active
-    ? step.role
-      ? colorForRole(step.role)
-      : "var(--status-accent)"
+    ? activeColor
     : gateWaiting
       ? "var(--status-gate)"
       : escalationActive
@@ -812,7 +958,7 @@ function StepBox({
   // `var(--role-*)` and you cannot append an alpha to a var(). Sits on TOP of the opaque backing
   // rect, so the outside-only white glow is unaffected and nothing bleeds through the tint.
   const fill = active
-    ? `color-mix(in srgb, ${step.role ? colorForRole(step.role) : "var(--status-accent)"} 7%, transparent)`
+    ? `color-mix(in srgb, ${activeColor} 7%, transparent)`
     : gateWaiting
       ? "color-mix(in srgb, var(--status-gate) 7%, transparent)"
       : escalationActive
@@ -911,7 +1057,7 @@ function StepBox({
       ) : null}
       <text
         x={x + STEP_W / 2}
-        y={y + 15}
+        y={y + 14}
         textAnchor="middle"
         style={{
           fontSize: 9,
@@ -926,7 +1072,7 @@ function StepBox({
       </text>
       <text
         x={x + STEP_W / 2}
-        y={y + 28}
+        y={y + 25}
         textAnchor="middle"
         style={{
           fontSize: STEP_BODY_FONT,
@@ -942,12 +1088,12 @@ function StepBox({
           turns). Only for steps a turn has reached; a deterministic/not-yet-run step shows none. A
           divider rule sets the data half apart from the label. */}
       {modelLine || (active && elapsed) ? (
-        <line x1={x + 8} y1={y + 36} x2={x + STEP_W - 8} y2={y + 36} style={{ stroke: "var(--border-default)" }} strokeWidth={0.5} />
+        <line x1={x + 8} y1={y + 32} x2={x + STEP_W - 8} y2={y + 32} style={{ stroke: "var(--border-default)" }} strokeWidth={0.5} />
       ) : null}
       {modelLine ? (
         <text
           x={x + STEP_W / 2}
-          y={y + 49}
+          y={y + 42}
           textAnchor="middle"
           // Fit-to-width safety: a long metric (e.g. "sonnet·med·10 turns") would spill past the
           // card, so when the natural mono width exceeds the card's inner width, condense it to fit
@@ -964,7 +1110,7 @@ function StepBox({
       {/* Elapsed working DURATION on the active step — moved to the BOTTOM row (turns took its old
           spot on the metric line above), centered, in the active colour. */}
       {active && elapsed ? (
-        <text x={x + STEP_W / 2} y={y + 60} textAnchor="middle" style={{ fontSize: STEP_BODY_FONT, fill: stroke, fontFamily: font.mono }}>
+        <text x={x + STEP_W / 2} y={y + 51} textAnchor="middle" style={{ fontSize: STEP_BODY_FONT, fill: stroke, fontFamily: font.mono }}>
           {elapsed}
         </text>
       ) : null}

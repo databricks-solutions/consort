@@ -18,7 +18,10 @@ fi
 # git skip .git/hooks entirely - our Lakebase hooks would be installed but
 # never fire. Project-local config takes precedence over global, so this
 # guarantees the hooks below are the ones git invokes.
-git -C "$REPO_ROOT" config --local core.hooksPath .git/hooks
+# ABSOLUTE path to the repo's COMMON git dir: a RELATIVE `.git/hooks` does not resolve inside a linked
+# worktree (there `.git` is a FILE), so the post-checkout hook never fired in a parallel feature lane and
+# a lane's .env kept naming a stale branch after a checkout.
+git -C "$REPO_ROOT" config --local core.hooksPath "$(git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir)/hooks"
 
 cp "$SCRIPT_DIR/post-checkout.sh" "$HOOK"
 chmod +x "$HOOK"

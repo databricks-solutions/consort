@@ -10,6 +10,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { hasPendingUnfixableRegression, greenFailureJson } from "../../consort/smells/supersession.js";
 import { nextTransition, type DriveState } from "../../consort/orchestrator/drive/orchestrator-drive.js";
+import { SPEC_DEFECT_REOPEN_CAP } from "../../consort/experiment/spec-defect-reopen.js";
 
 const tmpDirs: string[] = [];
 function mkTdd(): string {
@@ -101,7 +102,7 @@ describe("nextTransition: a confirmed unfixable regression escalates DIRECTLY (i
     expect(a).toMatchObject({ kind: "invoke-role", role: "driver", buildMode: "repair" });
   });
 
-  it("a spec-defect still takes its own route (precedence over the generic unfixable branch)", () => {
+  it("a spec-defect takes its own route (precedence over the generic unfixable branch): a bounded reopen", () => {
     const a = nextTransition(
       buildState({
         testsWritten: true,
@@ -112,7 +113,24 @@ describe("nextTransition: a confirmed unfixable regression escalates DIRECTLY (i
         greenUnfixableAc: "AC1",
       }),
     );
+    expect(a).toMatchObject({ kind: "reopen-spec-defect", story: "S1", fromRole: "test-strategist" });
+  });
+
+  it("a spec-defect past the automatic-reopen cap raises to the HIL with the reopen recommendation", () => {
+    const a = nextTransition(
+      buildState({
+        testsWritten: true,
+        codeWritten: false,
+        awaitingAcceptance: false,
+        specDefectAc: "AC1",
+        specDefectFromRole: "test-strategist",
+        specDefectReopens: SPEC_DEFECT_REOPEN_CAP,
+      }),
+    );
     expect(a.kind).toBe("raise-to-hil");
-    if (a.kind === "raise-to-hil") expect(a.source).toBe("spec-defect");
+    if (a.kind === "raise-to-hil") {
+      expect(a.source).toBe("spec-defect");
+      expect(a.reason).toMatch(/--from test-strategist/);
+    }
   });
 });

@@ -33,6 +33,7 @@ import { CAPABILITIES, foldSource, type Capability, type DashboardSource } from 
 import { loadPlanning } from "../planning";
 import { loadCorrespondence, type CorrespondenceEntry } from "../correspondence";
 import { STEP_OUTPUTS, type StepOutputSpec } from "../topology";
+import { ARTIFACT_ROOT_NAMES } from "../consort";
 import type {
   AgentLogEvent,
   ArtifactContent,
@@ -549,7 +550,7 @@ export class ReplaySource implements DashboardSource {
   /** `correspondence.jsonl`, parsed and cached. Empty when the corpus ships none. */
   correspondence(): CorrespondenceEntry[] {
     if (this.cache.correspondence) return this.cache.correspondence;
-    return (this.cache.correspondence = loadCorrespondence(this.dir));
+    return (this.cache.correspondence = loadCorrespondence(this.timelineBase()));
   }
 
   /**
@@ -607,7 +608,7 @@ export class ReplaySource implements DashboardSource {
   turn(ordinal: number): TurnDetail | null {
     const entry = this.turns().find((t) => t.ordinal === ordinal);
     if (!entry) return null;
-    const raw = readJson<TurnDetail>(join(this.dir, "turns", entry.dir, "turn.json"));
+    const raw = readJson<TurnDetail>(join(this.timelineBase(), "turns", entry.dir, "turn.json"));
     if (!raw) return null;
     // Normalise the two list fields here, once, so every consumer can iterate them without a
     // guard. Missing `produced` previously 500'd the turn route, and missing `deleted` would
@@ -620,7 +621,7 @@ export class ReplaySource implements DashboardSource {
     const entry = this.turns().find((t) => t.ordinal === ordinal);
     if (!entry || !entry.hasTranscript) return null;
     try {
-      return parseTranscript(readFileSync(join(this.dir, "turns", entry.dir, "transcript.md"), "utf8"));
+      return parseTranscript(readFileSync(join(this.timelineBase(), "turns", entry.dir, "transcript.md"), "utf8"));
     } catch {
       return null;
     }
@@ -630,7 +631,64 @@ export class ReplaySource implements DashboardSource {
   file(ordinal: number, rel: string): { kind: "code" | "artifact"; content: string | null; reason: string | null } {
     const entry = this.turns().find((t) => t.ordinal === ordinal);
     if (!entry) return { kind: classify(rel), content: null, reason: "(unknown turn)" };
-    return { kind: classify(rel), ...readFileContent(join(this.dir, "turns", entry.dir), rel) };
+    const snap = readFileContent(join(this.timelineBase(), "turns", entry.dir), rel);
+    // A VOLATILE corpus (a live-growing record dir – notably a parallel/sprint LANE mirror) records
+    // its turns via a normal drive, which writes NO per-turn file snapshot: that frozen `files/` tree
+    // is a RECORD_DIR capture artifact, absent here, so every produced file reads empty above. Fall
+    // back to the lane's `recorded-artifacts/` mirror (the whole `.consort` tree, synced ~2s at HEAD)
+    // – the lane's HEAD analog, mirroring LiveSource.file's `snapshotted:false -> readProjectFileAtHead`
+    // path. Gated on BOTH `volatile` AND an empty per-turn read, so a FINISHED pre-recorded corpus
+    // (which has real per-turn snapshots) never reaches here and is byte-for-byte unchanged. Not
+    // historically accurate (it is HEAD, not the per-turn freeze) – same caveat as the live path.
+    if (this.volatile && snap.content === null) {
+      const atHead = this.recordedArtifactAtHead(rel);
+      if (atHead.content !== null) return { kind: classify(rel), ...atHead };
+      // Produced APP CODE (client/, app/, tests/, … – OUTSIDE `.consort`) is NOT in recorded-artifacts,
+      // which mirrors only the `.consort` tree. Read it from the lane's live WORKTREE at HEAD (via the
+      // `worktree.path` pointer the mirror writes), the same HEAD semantics as the main project's
+      // readProjectFileAtHead. Available while the lane's worktree is alive (torn down with the lane).
+      const wt = this.worktreeFileAtHead(rel);
+      if (wt.content !== null) return { kind: classify(rel), ...wt };
+    }
+    return { kind: classify(rel), ...snap };
+  }
+
+  /** Read a produced file from the lane's live WORKTREE at HEAD. The mirror writes the worktree root to
+   *  `worktree.path`; the file (e.g. `client/src/components/Pick.tsx`) is read from there – this is how
+   *  produced APP CODE, which lives outside `.consort` and so is never in `recorded-artifacts/`, becomes
+   *  viewable. A missing pointer / torn-down worktree keeps the snapshot's own "(not captured)" wording. */
+  private worktreeFileAtHead(rel: string): { content: string | null; reason: string | null } {
+    let root: string;
+    try {
+      root = readFileSync(join(this.dir, "worktree.path"), "utf8").trim();
+    } catch {
+      return { content: null, reason: "(not captured in this turn's snapshot)" };
+    }
+    if (!root) return { content: null, reason: "(not captured in this turn's snapshot)" };
+    const abs = resolveContained(root, rel);
+    if (abs === null) return { content: null, reason: "(not captured in this turn's snapshot)" };
+    const r = readTextFile(abs, rel);
+    if (r.reason === "(not a file)" || r.reason === "(unreadable)") {
+      return { content: null, reason: "(not captured in this turn's snapshot)" };
+    }
+    return r;
+  }
+
+  /** Read a produced file from this corpus's `recorded-artifacts/` mirror (a lane's HEAD-at-sync copy
+   *  of the whole `.consort` tree). A turn's produced `rel` is PROJECT-relative and carries the
+   *  artifact-root prefix (`.consort/features/<F>/db-design.json`), but `recorded-artifacts/` holds the
+   *  `.consort` tree CONTENTS (no prefix), so strip the leading root segment before resolving. Same
+   *  audited containment guard as the per-turn reader; a miss keeps the snapshot's own wording. */
+  private recordedArtifactAtHead(rel: string): { content: string | null; reason: string | null } {
+    const parts = rel.split("/");
+    const stripped = (ARTIFACT_ROOT_NAMES as readonly string[]).includes(parts[0]) ? parts.slice(1).join("/") : rel;
+    const abs = resolveContained(join(this.dir, "recorded-artifacts"), stripped);
+    if (abs === null) return { content: null, reason: "(not captured in this turn's snapshot)" };
+    const r = readTextFile(abs, stripped);
+    if (r.reason === "(not a file)" || r.reason === "(unreadable)") {
+      return { content: null, reason: "(not captured in this turn's snapshot)" };
+    }
+    return r;
   }
 
   // --- historical test counts ---
@@ -649,7 +707,7 @@ export class ReplaySource implements DashboardSource {
   private statusAt(feature: string | null, at: number, events: AgentLogEvent[]): FeatureStatus | null {
     if (!feature) return null;
     const lists = this.testLists();
-    if (lists.length === 0) return null;
+    if (lists.length === 0) return this.recordedTestListStatus(feature);
 
     // Which turn is the playhead at or past? Only paired events have a turn, so walk the
     // pairings inside the window.
@@ -681,7 +739,24 @@ export class ReplaySource implements DashboardSource {
       if (l.ordinal >= maxOrdinal) continue;
       if (!best || l.ordinal > best.ordinal) best = { ordinal: l.ordinal, status: l.status };
     }
-    return best?.status ?? null;
+    // No per-turn snapshot at or before the playhead for this feature – for a VOLATILE lane mirror that
+    // is the normal case (a lane drive records no per-turn test-list.json), so fall back to the
+    // feature-level list at HEAD so the test bar shows counts rather than "unavailable".
+    return best?.status ?? this.recordedTestListStatus(feature);
+  }
+
+  /** The feature's test counts from `recorded-artifacts/features/<F>/test-list.json` (HEAD at last sync),
+   *  for a VOLATILE lane mirror that has no per-turn `test-list.json` snapshot. Gated on `volatile` so a
+   *  FINISHED pre-recorded corpus (whose per-turn snapshots are the historically-accurate source) is
+   *  never overridden by an end-state file. Mirrors the per-turn `toFeatureStatus` roll-up. HEAD, not
+   *  playhead-rewound – same caveat as the volatile file-content fallback. */
+  private recordedTestListStatus(feature: string): FeatureStatus | null {
+    if (!this.volatile) return null;
+    const abs = resolveContained(join(this.dir, "recorded-artifacts"), `features/${feature}/test-list.json`);
+    if (abs === null) return null;
+    const raw = readJson<{ items?: { id: string; status?: string }[] }>(abs);
+    if (!raw?.items) return null;
+    return toFeatureStatus(feature, raw.items);
   }
 
   /**
@@ -695,14 +770,14 @@ export class ReplaySource implements DashboardSource {
     const out: { ordinal: number; feature: string; status: FeatureStatus }[] = [];
 
     for (const t of this.turns()) {
-      const detail = readJson<TurnDetail>(join(this.dir, "turns", t.dir, "turn.json"));
+      const detail = readJson<TurnDetail>(join(this.timelineBase(), "turns", t.dir, "turn.json"));
       for (const rel of detail?.produced ?? []) {
         // e.g. `.consort/features/F1-stock-visibility/test-list.json` (v0.3.7) or the legacy
         // `.sftdd/`/`.tdd/` roots — a corpus carries whichever root it was captured under.
         const m = /^\.(?:consort|sftdd|tdd)\/features\/([^/]+)\/test-list\.json$/.exec(rel);
         if (!m) continue;
         const raw = readJson<{ feature_id?: string; items?: { id: string; status?: string }[] }>(
-          join(this.dir, "turns", t.dir, "files", rel),
+          join(this.timelineBase(), "turns", t.dir, "files", rel),
         );
         if (!raw?.items) continue;
         out.push({ ordinal: t.ordinal, feature: m[1], status: toFeatureStatus(m[1], raw.items) });
@@ -711,15 +786,32 @@ export class ReplaySource implements DashboardSource {
     return (this.cache.testLists = out);
   }
 
-  private logPath(): string {
-    // provenance.json names the log, so a corpus that renames it still works; fall back to
-    // the conventional name for the pre-provenance corpora.
+  // provenance.json names the log, so a corpus that renames it still works; fall back to the
+  // conventional name for the pre-provenance corpora.
+  private logName(): string {
     const named = this.provenance()?.agent_log;
-    return join(this.dir, named && !named.includes("..") ? named : "agent-log.jsonl");
+    return named && !named.includes("..") ? named : "agent-log.jsonl";
+  }
+
+  /** The corpus root for the TIMELINE (agent-log, turns, correspondence). Normally `this.dir`. But a
+   *  volatile LANE MIRROR whose worktree was torn down keeps its timeline ONLY under the durable
+   *  `recorded-artifacts/` snapshot (the root copies are the live tail and are reclaimed with the
+   *  worktree). When the root agent-log is gone, fold from the snapshot – this is what lets a LEFT or
+   *  ended feature lane still show its event log + lit agent boxes when you scrub back into the sprint.
+   *  A non-volatile recording, or a volatile lane whose root is still live, uses `this.dir` unchanged. */
+  private timelineBase(): string {
+    if (!this.volatile) return this.dir;
+    if (existsSync(join(this.dir, this.logName()))) return this.dir;
+    const durable = join(this.dir, "recorded-artifacts");
+    return existsSync(join(durable, this.logName())) ? durable : this.dir;
+  }
+
+  private logPath(): string {
+    return join(this.timelineBase(), this.logName());
   }
 
   private turnsIndexPath(): string {
-    return join(this.dir, "turns", "index.json");
+    return join(this.timelineBase(), "turns", "index.json");
   }
 }
 

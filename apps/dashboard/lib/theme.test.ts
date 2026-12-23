@@ -68,13 +68,13 @@ describe("theme — values are unchanged from the pre-refactor literals", () => 
     expect(status.goodTint).toBe("rgba(16,185,129,0.10)");
     expect(status.goodTintSoft).toBe("rgba(16,185,129,0.08)");
 
-    expect(status.critical).toBe("#EF4444");
-    expect(status.criticalText).toBe("#DC2626");
-    expect(status.criticalTextDeep).toBe("#B91C1C");
-    expect(status.criticalSoft).toBe("#FECACA");
-    expect(status.criticalTint).toBe("rgba(239,68,68,0.12)");
-    expect(status.criticalTintSoft).toBe("rgba(239, 68, 68, 0.08)");
-    expect(status.criticalTintFaint).toBe("rgba(239,68,68,0.03)");
+    expect(status.critical).toBe("#C1121F");
+    expect(status.criticalText).toBe("#B00017");
+    expect(status.criticalTextDeep).toBe("#8A0010");
+    expect(status.criticalSoft).toBe("#F7CBCF");
+    expect(status.criticalTint).toBe("rgba(193,18,31,0.12)");
+    expect(status.criticalTintSoft).toBe("rgba(193,18,31,0.08)");
+    expect(status.criticalTintFaint).toBe("rgba(193,18,31,0.03)");
 
     expect(status.warning).toBe("#F59E0B");
     expect(status.warningAmber).toBe("#FBBF24");
@@ -180,7 +180,7 @@ describe("theme — dark theme palette", () => {
   it("uses the good/warning/critical base colors", () => {
     expect(statusDark.good).toBe("#0ca30c");
     expect(statusDark.warning).toBe("#fab219");
-    expect(statusDark.critical).toBe("#d03b3b");
+    expect(statusDark.critical).toBe("#FF2B2B");
   });
 
   it("maps roles to the c1…c10 hues, keeping navigator orange and driver green", () => {

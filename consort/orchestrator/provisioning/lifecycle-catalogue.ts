@@ -17,9 +17,11 @@
 // resolveLifecycleKind throws loud on an unknown kind. The builders are pure (no cloud at
 // import); the cloud calls happen only when a run actually invokes them (a gated live run).
 
-import { rmSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, rmSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
+import { readScaffoldProjectMeta } from "../../setup/orphan-project-sweep.js";
+import { laneRootDir } from "../../experiment/lane-root.js";
 import { createProject } from "../../lakebase/create-project.js";
 import { writeEscalation } from "../../gates/escalation.js";
 import { ARTIFACT_ROOT } from "../../config/consort-paths.js";
@@ -104,6 +106,35 @@ export interface ScaffoldHandle {
   runnerRegistered?: boolean;
 }
 
+/** Derive the remove-project handle from a scaffolded project dir: the dir name is the project
+ *  name, `.env` carries LAKEBASE_PROJECT_ID + DATABRICKS_HOST (the same markers the orphan sweep
+ *  reads), `git remote get-url origin` names the GitHub repo, and `runnerExists` reports whether a
+ *  self-hosted runner was registered for the project. */
+export function scaffoldHandleFromProjectDir(
+  projectDir: string,
+  runnerExists: (projectName: string) => boolean,
+): ScaffoldHandle {
+  const dir = resolve(projectDir);
+  const projectName = basename(dir);
+  const meta = existsSync(dir) ? readScaffoldProjectMeta(dir) : null;
+  let githubRepoFullName: string | null = null;
+  try {
+    const url = execFileSync("git", ["-C", dir, "remote", "get-url", "origin"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const m = /github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?$/.exec(url);
+    if (m) githubRepoFullName = m[1];
+  } catch {
+    /* no git remote: no repo to delete */
+  }
+  return {
+    projectDir: dir,
+    projectName,
+    lakebaseProjectId: meta?.projectId,
+    databricksHost: meta?.host,
+    githubRepoFullName,
+    runnerRegistered: !!githubRepoFullName && runnerExists(projectName),
+  };
+}
+
 /** The cloud/side effects remove-project performs, injected so the teardown ORDER is pinned
  *  hermetically (tests pass fakes; production wires the real scm-utils + gh calls). This is the
  *  SAME never-leaking sequence create-project.test.ts uses: de-register the runner, delete the
@@ -186,6 +217,9 @@ export async function removeProject(
     if (lakebaseDeleted) {
       try { rmSync(handle.projectDir, { recursive: true, force: true }); }
       catch (e) { errors.push(`dir remove: ${e instanceof Error ? e.message : String(e)}`); }
+      // 5. The project's parallel-lane worktrees live outside the dir (laneRootDir), so remove them too.
+      try { rmSync(laneRootDir(handle.projectDir), { recursive: true, force: true }); }
+      catch (e) { errors.push(`lane root remove: ${e instanceof Error ? e.message : String(e)}`); }
     } else {
       errors.push(`dir KEPT (${handle.projectDir}) – Lakebase delete failed; left for the orphan sweep to retry`);
     }

@@ -185,3 +185,42 @@ describe("checkDbDesign: access-pattern coverage (the DBA re-trigger for a later
     expect(checkArtifactConformance("db-design.json", db)).toEqual({ ok: true });
   });
 });
+
+describe("checkDbDesign: a migration_reversible invariant on a multi-story table names its realizing change", () => {
+  const a = arch({
+    persistence_invariants: [{ id: "PI5-date-nullable", type: "migration_reversible", table: "meetings", brief: "S2 alter round-trips" }],
+  });
+  const design = (sc2: Record<string, unknown>, extra: Array<Record<string, unknown>> = []) =>
+    JSON.stringify({
+      feature_id: "F1",
+      tables: [{ name: "meetings", columns: [{ name: "id", type: "uuid", nullable: false }], primary_key: ["id"] }],
+      schema_changes: [
+        { id: "SC1-create-meetings", story_id: "S1-create", kind: "create_table", table: "meetings", detail: "create" },
+        { id: "SC2-relax-date", story_id: "S2-list", kind: "alter_column", table: "meetings", detail: "drop not null", ...sc2 },
+        ...extra,
+      ],
+      realizes_invariants: ["PI5-date-nullable"],
+    });
+
+  it("flags the invariant when two stories migrate its table and no change links it", () => {
+    const r = checkDbDesign(design({}), a);
+    expect(r.ok).toBe(false);
+    expect(r.ok ? "" : r.violations.join(" ")).toMatch(/PI5-date-nullable.*realizes_invariants/);
+  });
+
+  it("passes when the S2 change lists it, and the linked db-design still validates against its schema", () => {
+    const d = design({ realizes_invariants: ["PI5-date-nullable"] });
+    expect(checkDbDesign(d, a)).toEqual({ ok: true });
+    expect(checkArtifactConformance("db-design.json", d)).toEqual({ ok: true });
+  });
+
+  it("does not require the link when one story migrates the table", () => {
+    const single = JSON.stringify({
+      feature_id: "F1",
+      tables: [{ name: "meetings", columns: [{ name: "id", type: "uuid", nullable: false }], primary_key: ["id"] }],
+      schema_changes: [{ id: "SC1-create-meetings", story_id: "S1-create", kind: "create_table", table: "meetings", detail: "create" }],
+      realizes_invariants: ["PI5-date-nullable"],
+    });
+    expect(checkDbDesign(single, a)).toEqual({ ok: true });
+  });
+});

@@ -35,6 +35,7 @@ import {
   analystRevisionBriefFile,
 } from "../config/consort-paths.js";
 import { updatePipeline } from "../pipeline/story-pipeline.js";
+import { resetStoryBuildState } from "../pipeline/cycle-record.js";
 import { PHASE_OWNER_KEY } from "./workflow-phase.js";
 import { readRegressionAssessment } from "../smells/supersession.js";
 
@@ -180,11 +181,13 @@ export function reopenStoryForRedesign(
   // Drop the FEATURE deploy gate, reset the pipeline entry -> designing (spec gate + experiment +
   // acceptance), and clear the coarse phase, so the drive re-enters the design lane. Shared with
   // reopenStoryFromRole (the scoped reopen) so both revisions re-gate cleanly.
+  // The brief is built BEFORE the reset (the auto-carried remedy is read from the cycle records it clears).
+  const redesignBrief = combinedReopenBrief(consortDir, feature, story, opts.reason);
   resetBuildStateForReopen(consortDir, feature, story, backupDir, cleared);
 
-  // A full reopen re-dispatches the Spec Author (hasAcs=false) — deliver the brief to its turn
+  // A full reopen re-dispatches the Spec Author (hasAcs=false) – deliver the brief to its turn
   // (the navigator's on-disk spec-defect remedy, auto-carried, + any explicit reason).
-  writeReopenBrief(consortDir, feature, story, "spec-author", combinedReopenBrief(consortDir, feature, story, opts.reason));
+  writeReopenBrief(consortDir, feature, story, "spec-author", redesignBrief);
   return { backupDir, cleared, dbResyncNeeded: storyHasMigration(consortDir, feature, story) };
 }
 
@@ -272,21 +275,27 @@ function resetBuildStateForReopen(
   // `consort-next`/the drive still derive BLOCKED from the surviving marker and a
   // resume re-raises it. Removing the markers (backed up) with the design artifacts
   // keeps the three state views coherent, so the reopen deterministically unblocks.
+  // The story's WHOLE build-cycle record goes too, not only the green-failure markers: build progress
+  // (testsWritten / codeWritten / allGreen) DERIVES from these cycle records, and a reopened story is
+  // re-designed, so cycles written against the OLD test-list would read the re-authored tests (often the
+  // same T-ids) as already red/green and the drive would skip the Navigator's RED (Action Tracker F7/S2:
+  // the driver greened a story whose RED test file was never written). Backed up first, then cleared via
+  // the same reset rebuild-story uses (cycles + per-story test-item statuses back to pending).
   try {
     const storyCyclesDir = join(cyclesRootDir(consortDir), feature, story);
     if (fs.existsSync(storyCyclesDir)) {
+      fs.cpSync(storyCyclesDir, join(backupDir, "cycles"), { recursive: true });
       for (const acEntry of fs.readdirSync(storyCyclesDir)) {
-        const gf = join(storyCyclesDir, acEntry, "green-failure.json");
-        if (!fs.existsSync(gf)) continue;
-        const dest = join(backupDir, "cycles", acEntry, "green-failure.json");
-        fs.mkdirSync(dirname(dest), { recursive: true });
-        fs.cpSync(gf, dest);
-        fs.rmSync(gf, { force: true });
-        cleared.push(`cycles/${acEntry}/green-failure.json (orphaned build marker)`);
+        if (fs.existsSync(join(storyCyclesDir, acEntry, "green-failure.json"))) {
+          cleared.push(`cycles/${acEntry}/green-failure.json (orphaned build marker)`);
+        }
       }
+      const reset = resetStoryBuildState(consortDir, feature, story);
+      if (reset.cyclesCleared) cleared.push("cycles/ (the story's build-cycle records)");
+      if (reset.testItemsReset > 0) cleared.push(`${reset.testItemsReset} test item status(es) -> pending`);
     }
   } catch {
-    /* best-effort: an unremovable marker does not block the design-artifact reset */
+    /* best-effort: an unremovable cycle record does not block the design-artifact reset */
   }
 }
 
@@ -376,11 +385,12 @@ export function reopenStoryFromRole(
   // The design-spec plan is terminal (downstream of the whole lane) — stale after any revision.
   clearFile(storyPlanJson(consortDir, feature, story), "plan.json (design-spec)", "plan.json");
 
-  resetBuildStateForReopen(consortDir, feature, story, backupDir, cleared);
   // Deliver the brief to the role the drive resumes at, so it re-authors WITH the diagnosis: the
   // navigator's on-disk spec-defect remedy is AUTO-CARRIED (the operator need not know to paste it),
-  // combined with any explicit --reason.
+  // combined with any explicit --reason. Built BEFORE the build-state reset, which clears the cycle
+  // records the remedy is read from.
   const brief = combinedReopenBrief(consortDir, feature, story, opts.reason);
+  resetBuildStateForReopen(consortDir, feature, story, backupDir, cleared);
   writeReopenBrief(consortDir, feature, story, fromRole, brief);
   // The test-strategist's work is a FAN-OUT to per-kind analysts. The role handback (above) reaches
   // the supervisor but is consumed before it runs the fan-out, so ALSO persist the brief where the

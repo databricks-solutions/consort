@@ -17,7 +17,7 @@
 
 import { LAKEBASE_BRANCH_NAME_MAX } from "@databricks-solutions/lakebase-scm-utils/util";
 import { createBranch } from "@databricks-solutions/lakebase-scm-utils/lakebase";
-import { deleteBranch } from "@databricks-solutions/lakebase-scm-utils/lakebase";
+import { deleteBranch, listBranches } from "@databricks-solutions/lakebase-scm-utils/lakebase";
 import { getConnection, waitForBranchAuthReady } from "@databricks-solutions/lakebase-scm-utils/lakebase";
 
 /** Lakebase TTL for the disposable child: a backstop reaper, not the primary
@@ -116,4 +116,37 @@ export function ephemeralVerifyBranchName(experimentBranch: string, nonce: strin
   const prefixBudget = Math.max(0, LAKEBASE_BRANCH_NAME_MAX - suffix.length);
   const prefix = clean(experimentBranch).slice(0, prefixBudget).replace(/-$/, "");
   return `${prefix}${suffix}`;
+}
+
+/**
+ * Delete the ephemeral verify CHILDREN (`<experiment>-vrfy-<nonce>`) still hanging off `parentBranch`.
+ * A verify interrupted mid-run (a stopped drive, a crash) skips its own teardown, leaving the child until
+ * its TTL reaps it; while it exists Lakebase refuses to delete the parent ("cannot delete branch that has
+ * children"), so a `--reset-stale-branch` re-cut silently REUSED the stale experiment branch (old schema
+ * and all) instead of forking clean. Matched by PARENT (the child name's prefix may be truncated to the
+ * branch-name limit), and only `-vrfy-` children, never another branch. Best-effort per child.
+ */
+export async function dropEphemeralVerifyChildren(
+  instance: string,
+  parentBranch: string,
+  ops: {
+    list?: (instance: string) => Promise<{ nameLeaf?: string; sourceBranchId?: string }[]>;
+    remove?: (instance: string, branch: string) => Promise<void>;
+  } = {},
+): Promise<string[]> {
+  const list = ops.list ?? (async (i: string) => (await listBranches({ instance: i })) as { nameLeaf?: string; sourceBranchId?: string }[]);
+  const remove = ops.remove ?? (async (i: string, b: string) => { await deleteBranch({ instance: i, branch: b }); });
+  const children = (await list(instance)).filter(
+    (b) => b.sourceBranchId === parentBranch && typeof b.nameLeaf === "string" && b.nameLeaf.includes("-vrfy-"),
+  );
+  const dropped: string[] = [];
+  for (const c of children) {
+    try {
+      await remove(instance, c.nameLeaf as string);
+      dropped.push(c.nameLeaf as string);
+    } catch {
+      /* best-effort: a child already reaped by its TTL is fine */
+    }
+  }
+  return dropped;
 }

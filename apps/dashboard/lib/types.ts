@@ -279,6 +279,9 @@ export interface AgentLogEvent {
   event: string;
   message: string;
   metadata?: Record<string, unknown>;
+  // Which feature this event belongs to – set ONLY in the consolidated sprint log (the client merge of
+  // parallel lanes, page.tsx mergeLaneEvents); absent in a single-corpus log. Drives the `[Fn]` tag.
+  featureId?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -388,10 +391,34 @@ export interface RunPosition {
   locus: Focus;
 }
 
+/** One swimlane of a parallel fan-out (`consort-drive --parallel`). Mirrors a `.consort/parallel/
+ *  lanes.json` lane entry (written by the coordinator); the dashboard renders one per lane. */
+export interface ParallelLane {
+  featureId: string;
+  status: "pending" | "running" | "ok" | "fail";
+  /** Subdir under the main `.consort` where this lane's turns are mirrored (survives teardown). */
+  recordDir: string;
+  /** True when `recordDir` is a corpus SHARED by several features (a headless serial sprint records
+   *  every feature into the main `.consort`): fold it PINNED to this lane's feature. */
+  sharedCorpus?: boolean;
+  startedAt?: string;
+  endedAt?: string;
+  error?: string;
+}
+/** An in-flight (or just-finished) parallel fan-out: N features driven CONCURRENTLY. null when none. */
+export interface ParallelLanes {
+  startedAt: string;
+  phase: string;
+  cap: number;
+  lanes: ParallelLane[];
+}
+
 export interface DashboardState {
   ok: boolean;
   error: string | null;
   projectDir: string;
+  /** A parallel fan-out in flight (N features in their own lanes), or null/absent for a normal single drive. */
+  parallel?: ParallelLanes | null;
   feature: string | null;
   // Every feature the folded window has touched, first-seen order — the FeatureSwitcher's list.
   features: FeatureSummary[];

@@ -326,22 +326,31 @@ export function parseRequiredNfrs(nfrsMd: string): RequiredNfr[] {
   const lines = nfrsMd.split("\n");
   const out: RequiredNfr[] = [];
   let inRequired = false;
+  // Indent of the last Required item, so a plain bullet indented DEEPER is read as a sub-point of
+  // that item (R3's own clauses), not as a separate, id-less requirement.
+  let itemIndent: number | null = null;
+  const indentOf = (l: string): number => l.length - l.trimStart().length;
   for (const line of lines) {
     const h = HEADING_RE.exec(line);
     if (h) {
       // Enter on a heading whose text is exactly/starts-with "required";
       // any subsequent heading ends the section.
       inRequired = h[2].trim().toLowerCase().startsWith("required");
+      itemIndent = null;
       continue;
     }
     if (!inRequired) continue;
     const withId = REQUIRED_NFR_ITEM_RE.exec(line);
     if (withId) {
       out.push({ id: withId[1], text: withId[2].trim() });
+      itemIndent = indentOf(line);
       continue;
     }
     const plain = PLAIN_LIST_ITEM_RE.exec(line);
-    if (plain) out.push({ id: null, text: plain[1].trim() });
+    if (!plain) continue;
+    if (itemIndent !== null && indentOf(line) > itemIndent) continue;
+    out.push({ id: null, text: plain[1].trim() });
+    itemIndent = indentOf(line);
   }
   return out;
 }
@@ -953,6 +962,47 @@ export function checkTestlistFixedKeyE2e(testListJson: string, acLayerById: Reco
   return violations.length === 0 ? { ok: true } : { ok: false, violations, acIds: [...acIds] };
 }
 
+/** An E2E description that relies on SPECIFIC rows it did not create: an imported/seeded history, any
+ *  "seeded <thing>" (a seeded meeting, owner, person...), a "stable seeded" key, "no rows created". A
+ *  "seeded DB"/"seeded database" whole-list assertion over whatever rows the API returns is not this. */
+const E2E_AMBIENT_SEED_RE =
+  /\b(seed[- ]history|stable seeded|(?<!\b(?:no|without|not|never) )seeded (?!db\b|database\b|through\b|via\b|by the test\b)[a-z][\w-]*|imported (?:seed|history|meeting|action|record|row|owner|person|people)s?|no rows created)\b/i;
+
+/**
+ * E2E ambient-seed — a Playwright E2E item that depends on pre-existing seeded/imported rows (located by a
+ * "stable seeded key", "no rows created") instead of creating the rows it asserts. The verify database is
+ * built from migrations and holds no imported history, so the test passes or fails on whatever rows other
+ * tests left behind and dead-ends at the feature deploy (the action-tracker F1/S3 T49/T63/T64 class, four
+ * runs in a row). Routes to the test-strategist (test_list gate) before any build.
+ */
+export function checkTestlistE2eAmbientSeed(testListJson: string, acLayerById: Record<string, string>): ConformanceResult {
+  let tl: { items?: Array<{ id?: string; kind?: string; ac_id?: string; description?: string; scenario_file?: string }> };
+  try {
+    tl = JSON.parse(testListJson);
+  } catch (err) {
+    return { ok: false, violations: [`test-list.json is not valid JSON: ${err instanceof Error ? err.message : String(err)}`] };
+  }
+  const violations: string[] = [];
+  const acIds = new Set<string>();
+  for (const it of tl.items ?? []) {
+    if (it.kind !== "client") continue;
+    const desc = it.description ?? "";
+    const isE2e =
+      (typeof it.ac_id === "string" && acLayerById[it.ac_id] === "E2E") || /\/e2e\//.test(it.scenario_file ?? "") || /\bplaywright\b/i.test(desc);
+    if (!isE2e || !E2E_AMBIENT_SEED_RE.test(desc)) continue;
+    violations.push(
+      `test item ${it.id ?? "?"} is an E2E test that depends on pre-existing seeded/imported rows ("${desc.slice(0, 90)}…"). The ` +
+        `verify database is built from migrations and holds no imported history, so the test cannot own its state and fails ` +
+        `on a correct app. Create the rows it asserts through the served app's /api with a per-run-unique key; if the feature ` +
+        `has no create endpoint for that data, cover the populated state in a component test (rows supplied as props) or an ` +
+        `API/pytest test that seeds its own rows, and keep the E2E to what the app can create (the architect marks such an ` +
+        `E2E-layer AC --e2e-exempt "<no create path>" so the component tests cover it)`,
+    );
+    if (typeof it.ac_id === "string") acIds.add(it.ac_id);
+  }
+  return violations.length === 0 ? { ok: true } : { ok: false, violations, acIds: [...acIds] };
+}
+
 /**
  * scenario_file coherence — a test item whose DESCRIPTION names a spec/test file DIFFERENT from its own
  * `scenario_file` is self-inconsistent: the Navigator (which authors the file at `scenario_file`) can't
@@ -1437,7 +1487,7 @@ export function checkPlatformNfrDefended(architectureJson: string, knownGates: R
 export function checkDbDesign(dbDesignJson: string | undefined, architectureJson: string): ConformanceResult {
   let arch: {
     service_backed?: boolean;
-    persistence_invariants?: Array<{ id?: string }>;
+    persistence_invariants?: Array<{ id?: string; type?: string; table?: string }>;
     access_patterns?: Array<{ id?: string }>;
   };
   try {
@@ -1467,7 +1517,12 @@ export function checkDbDesign(dbDesignJson: string | undefined, architectureJson
       ],
     };
   }
-  let db: { tables?: unknown[]; realizes_invariants?: string[]; addresses_access_patterns?: string[] };
+  let db: {
+    tables?: unknown[];
+    schema_changes?: Array<{ story_id?: unknown; table?: unknown; realizes_invariants?: unknown }>;
+    realizes_invariants?: string[];
+    addresses_access_patterns?: string[];
+  };
   try {
     db = JSON.parse(dbDesignJson);
   } catch (err) {
@@ -1486,6 +1541,35 @@ export function checkDbDesign(dbDesignJson: string | undefined, architectureJson
       `persistence_invariant(s) not realized by db-design.json realizes_invariants[]: ${uncovered.join(", ")} ` +
         `(the DBA must physically realize every invariant the architect declared – a table/column/constraint/index – ` +
         `and list its id here; see agents/dba.md)`,
+    );
+  }
+  // Per-invariant realizer link: a migration_reversible invariant on a table that MORE THAN ONE story
+  // migrates is about ONE of those migrations, and the table rule (creator owns it) cannot tell which.
+  // The DBA names it by listing the invariant in that schema change's realizes_invariants[]; without the
+  // link a later story's alter is attributed to the creator story, so its covering test is graded and
+  // distinctness-checked against the wrong story (the F1/S2 PI5-meeting-date-nullable-additive class).
+  const linkedIds = new Set((db.schema_changes ?? []).flatMap((c) => (c ? schemaChangeInvariantIds(c) : [])));
+  const storiesByTable = new Map<string, Set<string>>();
+  for (const c of db.schema_changes ?? []) {
+    if (!c || typeof c.table !== "string" || typeof c.story_id !== "string") continue;
+    const set = storiesByTable.get(c.table) ?? new Set<string>();
+    set.add(c.story_id);
+    storiesByTable.set(c.table, set);
+  }
+  const unlinked = (arch.persistence_invariants ?? []).filter(
+      (i) =>
+        typeof i.id === "string" &&
+        i.type === "migration_reversible" &&
+        typeof i.table === "string" &&
+        (storiesByTable.get(i.table)?.size ?? 0) > 1 &&
+        !linkedIds.has(i.id),
+    );
+  for (const i of unlinked) {
+    violations.push(
+      `migration_reversible invariant ${i.id} is on table ${i.table}, which ${[...(storiesByTable.get(i.table!) ?? [])].join(" and ")} ` +
+        `all migrate, but no schema_changes[] entry lists it in realizes_invariants[]. Add ${i.id} to the realizes_invariants[] ` +
+        `of the schema change whose migration it is about, so the story that ships that migration owns its round-trip test ` +
+        `(see agents/dba.md)`,
     );
   }
   // Access-pattern coverage: the architect's PERFORMANCE/access signal. A story that introduces a new
@@ -1728,8 +1812,11 @@ export function invariantDistinctOffenders(
  * Resolve invariant_id -> the story that REALIZES it, from architecture (invariant -> table) joined to
  * db-design schema_changes (story -> the table it creates/alters). An invariant belongs to the FIRST
  * story whose migration touches its table (create_table, else the earliest add_column/alter/constraint
- * on it). This is the single source of ownership truth the coverage check, the analyst, and the spec
- * gate all key off – replacing "earliest story that happens to name it". Returns an empty map when the
+ * on it). A schema change that LISTS the invariant in its `realizes_invariants[]` names the realizer
+ * explicitly and wins over the table rule: a later story's additive migration on an earlier story's
+ * table (a migration_reversible invariant about S2's alter_column on S1's table) is realized by S2, not
+ * by the table's creator. This is the single source of ownership truth the coverage check, the analyst,
+ * and the spec gate all key off – replacing "earliest story that happens to name it". Returns an empty map when the
  * inputs are absent/unparseable or no invariant has a resolvable table (the checker then falls back).
  */
 export function invariantRealizingStory(
@@ -1739,7 +1826,7 @@ export function invariantRealizingStory(
   const out = new Map<string, string>();
   if (!architectureJson || !dbDesignJson) return out;
   let arch: { persistence_invariants?: Array<{ id?: string; table?: string }> };
-  let db: { schema_changes?: Array<{ story_id?: string; kind?: string; table?: string }> };
+  let db: { schema_changes?: Array<{ story_id?: string; kind?: string; table?: string; realizes_invariants?: unknown }> };
   try {
     arch = JSON.parse(architectureJson);
     db = JSON.parse(dbDesignJson);
@@ -1747,7 +1834,7 @@ export function invariantRealizingStory(
     return out;
   }
   const changes = (db.schema_changes ?? []).filter(
-    (c): c is { story_id: string; kind: string; table: string } =>
+    (c): c is { story_id: string; kind: string; table: string; realizes_invariants?: unknown } =>
       !!c && typeof c.story_id === "string" && typeof c.kind === "string" && typeof c.table === "string",
   );
   const sNum = (s: string): number => {
@@ -1764,12 +1851,24 @@ export function invariantRealizingStory(
       : [...forTable].sort((a, b) => sNum(a.story_id) - sNum(b.story_id))[0]?.story_id;
     if (realizer) tableRealizer.set(table, realizer);
   }
+  // Explicit links: invariant id -> the earliest story whose schema change lists it.
+  const linked = new Map<string, string>();
+  for (const c of [...changes].sort((a, b) => sNum(a.story_id) - sNum(b.story_id))) {
+    for (const id of schemaChangeInvariantIds(c)) if (!linked.has(id)) linked.set(id, c.story_id);
+  }
   for (const inv of arch.persistence_invariants ?? []) {
-    if (!inv || typeof inv.id !== "string" || typeof inv.table !== "string") continue;
-    const realizer = tableRealizer.get(inv.table);
+    if (!inv || typeof inv.id !== "string") continue;
+    const realizer = linked.get(inv.id) ?? (typeof inv.table === "string" ? tableRealizer.get(inv.table) : undefined);
     if (realizer) out.set(inv.id, realizer);
   }
   return out;
+}
+
+/** The invariant ids a db-design schema change lists in `realizes_invariants[]` (empty when absent). */
+function schemaChangeInvariantIds(change: { realizes_invariants?: unknown }): string[] {
+  return Array.isArray(change.realizes_invariants)
+    ? change.realizes_invariants.filter((x): x is string => typeof x === "string" && x.length > 0)
+    : [];
 }
 
 /**
@@ -2755,6 +2854,12 @@ export function checkRequestFieldReconciliation(
         );
         continue;
       }
+      // A since_story outside THIS feature's story order made the field required in an EARLIER feature
+      // (the contract was carried forward), so every writer here was designed after it became required:
+      // none is prior. orderIdx's "unknown = +Infinity" (right for an unknown WRITER: not confirmed
+      // prior) made every writer prior to an unknown since_story (Action Tracker F5: EP5 "description"
+      // since F2's S1-add-action flagged F5's own S3 and rejected the deploy gate).
+      if (!storyOrder.includes(since)) continue;
       const sinceIdx = orderIdx(since);
       const reconciled = new Set(Array.isArray(f.reconciled_stories) ? f.reconciled_stories : []);
       const unreconciled = [...writers].filter((w) => w !== since && orderIdx(w) < sinceIdx && !reconciled.has(w)).sort();

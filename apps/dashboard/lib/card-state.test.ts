@@ -99,12 +99,14 @@ describe("card-state — exactly ONE card glows: the current locus", () => {
     expect(glowing(deriveCardStates(v))).toEqual({ id: "d-gate", state: "current-gate" });
   });
 
-  it("an escalation the run is parked on glows (current-escalation)", () => {
+  it("an escalation the run is parked on glows its SOURCE step (current-escalation)", () => {
+    // The escalation locus is the step it was raised FROM (b-review, the build assess) – a raise flashes
+    // the live box red, not a dedicated HIL terminal (which is no longer drawn).
     const v = base({
-      focus: { kind: "escalation", step: "b-hil" } as Focus,
-      reachedThisPass: new Set([...BUILD, "b-hil"]),
+      focus: { kind: "escalation", step: "b-review" } as Focus,
+      reachedThisPass: new Set(BUILD),
     });
-    expect(glowing(deriveCardStates(v))).toEqual({ id: "b-hil", state: "current-escalation" });
+    expect(glowing(deriveCardStates(v))).toEqual({ id: "b-review", state: "current-escalation" });
   });
 
   it("idle / finished run glows the FURTHEST milestone reached — exactly one, never the whole board", () => {

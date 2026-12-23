@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { readFileSync } from "node:fs";
-import { readArtifactAtHead, consortDir, isSafeSegment } from "@/lib/consort";
+import { join } from "node:path";
+import { consortDir, isSafeSegment, readLaneManifest } from "@/lib/consort";
 import { resolveContained } from "@/lib/safepath";
 import { inScope, deriveColumns } from "@/lib/story-scope";
 
@@ -25,6 +26,12 @@ export const revalidate = 0;
 //
 // Table names + columns + the story's schema_changes come from the feature's `db-design.json`.
 // SECURITY: fixed-name reads under the project `.consort`, slug-validated feature/story; no DB.
+//
+// `?lane=<featureId>` reads the capture files from that parallel LANE's mirrored corpus instead of the
+// main project (a sprint story's build runs in the lane). In the mirror the live-stream `agent-log.jsonl`
+// sits at the mirror ROOT, while the produced artifacts (`table-snapshots.jsonl`, `test-interactions.jsonl`,
+// `features/<F>/db-design.json`) sit under `recorded-artifacts/` – so the two roots are resolved
+// separately (`logDir` vs `artifactDir`). For the main project both are the project `.consort/`.
 
 const SNAPSHOT_FILE = "table-snapshots.jsonl";
 const INTERACTIONS_FILE = "test-interactions.jsonl";
@@ -37,9 +44,9 @@ const AGENT_LOG_FILE = "agent-log.jsonl";
  *  history through scrubbing). At the live edge (atTs empty) any green result counts. This closes the
  *  "records for a test before it's done" defect: a RED cycle writes real seed rows (the no-mock path),
  *  but the view must stay empty until the test actually passes at the viewed moment. */
-function testGreenedBy(testId: string, feature: string, story: string, atTs: string): boolean {
+function testGreenedBy(testId: string, feature: string, story: string, atTs: string, logDir: string): boolean {
   if (!testId) return false;
-  const abs = resolveContained(consortDir(), AGENT_LOG_FILE);
+  const abs = resolveContained(logDir, AGENT_LOG_FILE);
   if (!abs) return false;
   let text: string;
   try {
@@ -78,8 +85,8 @@ interface InteractionLine {
 }
 
 /** Read the whole interactions log once (app/consort_capture.py per-request events). */
-function readAllInteractions(): InteractionLine[] {
-  const abs = resolveContained(consortDir(), INTERACTIONS_FILE);
+function readAllInteractions(artifactDir: string): InteractionLine[] {
+  const abs = resolveContained(artifactDir, INTERACTIONS_FILE);
   if (!abs) return [];
   let text: string;
   try {
@@ -143,11 +150,20 @@ interface SchemaChange {
   detail?: string;
 }
 
-function readDbDesign(feature: string): { tables: DbTable[]; changes: SchemaChange[] } | null {
-  const art = readArtifactAtHead(`features/${feature}/db-design.json`);
-  if (!art.content) return null;
+function readDbDesign(feature: string, artifactDir: string): { tables: DbTable[]; changes: SchemaChange[] } | null {
+  // Resolve under `artifactDir` (project `.consort/` or a lane's `recorded-artifacts/`), containment-
+  // guarded. A plain JSON read – no classify/text guards needed, and consortDir-bound readArtifactAtHead
+  // could not target a lane mirror.
+  const abs = resolveContained(artifactDir, `features/${feature}/db-design.json`);
+  if (!abs) return null;
+  let text: string;
   try {
-    const d = JSON.parse(art.content) as { tables?: DbTable[]; schema_changes?: SchemaChange[] };
+    text = readFileSync(abs, "utf8");
+  } catch {
+    return null;
+  }
+  try {
+    const d = JSON.parse(text) as { tables?: DbTable[]; schema_changes?: SchemaChange[] };
     return { tables: d.tables ?? [], changes: d.schema_changes ?? [] };
   } catch {
     return null;
@@ -166,8 +182,8 @@ interface SnapEntry {
 }
 
 /** Read the whole snapshot log once, newest-insertion-order preserved. */
-function readAllSnapshots(): SnapEntry[] {
-  const abs = resolveContained(consortDir(), SNAPSHOT_FILE);
+function readAllSnapshots(artifactDir: string): SnapEntry[] {
+  const abs = resolveContained(artifactDir, SNAPSHOT_FILE);
   if (!abs) return [];
   let text: string;
   try {
@@ -257,19 +273,33 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "bad feature/story" }, { status: 400 });
   }
 
-  const design = readDbDesign(feature);
+  // `?lane=` splits the roots: the live agent-log sits at the lane mirror ROOT, the produced capture
+  // files under its `recorded-artifacts/`. For the main project both are the project `.consort/`. The
+  // recordDir comes from the trusted manifest, so an unknown lane id falls through to the main project.
+  const laneId = req.nextUrl.searchParams.get("lane");
+  let logDir = consortDir();
+  let artifactDir = consortDir();
+  if (laneId) {
+    const lane = readLaneManifest()?.lanes.find((l) => l.featureId === laneId);
+    if (lane) {
+      logDir = lane.recordDir;
+      artifactDir = join(lane.recordDir, "recorded-artifacts");
+    }
+  }
+
+  const design = readDbDesign(feature, artifactDir);
   if (!design) return NextResponse.json({ available: false, reason: "no db-design.json" });
 
   // Gate: a test's records appear only once it has GREENED at the playhead. A RED cycle seeds real rows
   // (the no-mock path writes to the real DB), but showing them while the test is still RED/pending reads
   // as "records before the test is done". No green test.result ≤ the playhead ⇒ empty, with the schema
   // still available for context. Once green, the rows surface and the atTs filter below walks them.
-  if (!testGreenedBy(testId, feature, story, atTs)) {
+  if (!testGreenedBy(testId, feature, story, atTs, logDir)) {
     return NextResponse.json({ available: true, testId, tables: [], note: "not green at this playhead" });
   }
 
-  const rawSnaps = readAllSnapshots();
-  const rawInteractions = readAllInteractions();
+  const rawSnaps = readAllSnapshots(artifactDir);
+  const rawInteractions = readAllInteractions(artifactDir);
   // Attribution is "active" for a feature once ANY of its captures carry a feature stamp (post the
   // scm-utils attribution fix). From that point an UNSTAMPED line is a legacy/foreign leftover, not
   // this feature's — so it must not leak into a reused test id (a RED F2/S2 T32 showing F1/S1's rows).

@@ -215,6 +215,9 @@ export interface StoryBuild {
   specDefectAc?: string | null;
   /** The design role a spec-defect recommends re-authoring (the test-list owner by default). */
   specDefectFromRole?: string;
+  /** Automatic spec-defect reopens this story has had (spec-defect-reopen.ts); the drive reopens
+   *  while below SPEC_DEFECT_REOPEN_CAP, then raises to the HIL. */
+  specDefectReopens?: number;
   /** An AC whose green-failure the Navigator assessed as a genuine regression that is NOT
    *  driver-fixable (assess-regression with NO fix directive – it needs a human or a design
    *  change), or null. Routes DIRECTLY to raise-to-hil with the diagnosis (issue #200):
@@ -317,6 +320,15 @@ export interface PlanningState {
 }
 
 export interface DeployState {
+  /** Rebase-and-revise (consort/deploy/integrate-parent.ts): the integrate step has not run yet for this
+   *  completed feature, or the Driver finished revising a rebase conflict (the step now finishes it). */
+  integrationNeeded?: boolean;
+  /** The rebase onto the parent left real conflicts the Navigator has not yet assessed. */
+  integrationAssessEligible?: boolean;
+  /** The Navigator planned the rebase-conflict resolution; the Driver has not yet revised. */
+  integrationRevisePending?: boolean;
+  /** The Navigator assessed the rebase conflicts but wrote no plan: a human decides. */
+  integrationBlocked?: boolean;
   /** The Release Engineer deployed the feature to the target. */
   deployed: boolean;
   /** The PO signed the deploy (working-software) gate. */
@@ -339,6 +351,9 @@ export interface DeployState {
    *  deploy-reverify.json marker exists): a still-failing verdict now routes a
    *  terminal HIL instead of repeating an approve that cannot advance (the stall). */
   reverifyAttempted?: boolean;
+  /** The feature-scope deploy-verify heal's Driver turn ran (marker refactored, not yet cleared by a
+   *  passing re-deploy): the next full verify re-checks the repair. */
+  verifyHealRefactored?: boolean;
 }
 
 /** The promote phase: take the accepted feature through its PR review (the
@@ -356,8 +371,15 @@ export interface PromoteState {
    *  approval comes AFTER ci-green and BEFORE the merge. */
   prApproved: boolean;
   /** merge done: the feature was merged (released) into the parent tier in git +
-   *  Lakebase and the downstream migrate ran (scm merged). */
+   *  Lakebase and the downstream migrate ran (scm merged AND migrate_completed_at). */
   merged: boolean;
+  /** git merged but the parent tier's schema never confirmed (scm merged, no
+   *  migrate_completed_at): a HALF-DONE promotion. The `merge` action then resumes the
+   *  schema migration instead of re-running the git merge. Absent reads false. */
+  schemaPending?: boolean;
+  /** A failed CI run being reproduced + repaired (features/<F>/ci-failure.json status). CI is the ONE
+   *  full-regression gate; absent = no CI failure recorded. */
+  ciFailure?: "reverify" | "verified" | "redeployed" | "repushed";
 }
 
 /** A blocking problem an agent/step surfaced, derived from disk (escalation
@@ -423,6 +445,9 @@ export type WorkflowAction =
   | { kind: "planning-complete" }
   | { kind: "dispatch"; story: string }
   | { kind: "cut-experiment"; story: string; resetStaleBranch?: boolean }
+  /** Spec-defect go-back: tear the experiment down and reopen the story from the design role the
+   *  Navigator named (consort-experiment reopen), carrying its remedy as the re-author brief. */
+  | { kind: "reopen-spec-defect"; story: string; fromRole: string; reason: string }
   | {
       kind: "invoke-role";
       role: "navigator" | "driver";
@@ -435,6 +460,11 @@ export type WorkflowAction =
   // action kind so the build-lane invoke-role keeps its required `story` (its many
   // consumers rely on it) and this feature-scope path stays fully isolated.
   | { kind: "deploy-verify-heal"; role: "navigator" | "driver"; mode: "assess-deploy" | "refactor-deploy" }
+  // REBASE-AND-REVISE (feature-complete integration onto a parent that moved on): the deterministic
+  // integrate step (squash-rebase + migration re-point + Lakebase re-fork), and its Navigator
+  // assess-rebase / Driver revise-rebase turns for the real conflicts the rebase left.
+  | { kind: "integrate-parent" }
+  | { kind: "integration-heal"; role: "navigator" | "driver"; mode: "assess-rebase" | "revise-rebase" }
   // Re-verify after a FAILED feature deploy (issue #198): the deploy-evidence
   // verdict is false and no approve can clear it, so the drive re-runs deploy+verify
   // ONCE (the effect writes the deploy-reverify marker that bounds the retry; a
@@ -456,6 +486,10 @@ export type WorkflowAction =
   | { kind: "deploy-complete" }
   | { kind: "prepare-pr" }
   | { kind: "wait-ci" }
+  // CI is the ONE full-regression gate. A failed CI run re-runs the FULL suite locally (once, and once
+  // more after a heal) so the deploy-verify self-heal classifies + repairs it, then the repair is pushed.
+  | { kind: "ci-failure-reverify" }
+  | { kind: "ci-repush" }
   | { kind: "approve-promote-gate" }
   | { kind: "merge" }
   | { kind: "raise-to-hil"; reason: string; source: string; story?: string }
@@ -590,10 +624,14 @@ export function actionLane(action: WorkflowAction): ActionLane {
     case "approve-deploy-gate":
     case "deploy-verify-heal":
     case "deploy-verify-reverify":
+    case "integrate-parent":
+    case "integration-heal":
       return "deploy";
     case "deploy-complete":
     case "prepare-pr":
     case "wait-ci":
+    case "ci-failure-reverify":
+    case "ci-repush":
     case "approve-promote-gate":
     case "merge":
       return "promote";
@@ -603,6 +641,12 @@ export function actionLane(action: WorkflowAction): ActionLane {
     case "revise-route":
       // re-enter the design lane at the owning author (resume, not halt).
       return "design";
+    case "reopen-spec-defect":
+      // The BUILD lane's own go-back: derived from a GREEN assess (build state), so the build bound must
+      // perform it. Classed "design", a `--only build` lane stopped before it and the `--only design` leaf
+      // (the design sub-machine, which never derives it) found nothing to do: the lane failed as stuck
+      // (Action Tracker F5/S1). Once performed, the story is back in design and the next action chains there.
+      return "build";
     case "done":
       return "done";
   }

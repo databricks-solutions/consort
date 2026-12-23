@@ -76,6 +76,15 @@ export interface ConsortConfigFile {
     /** Split a multi-kind AC into ONE LANE PER KIND (component / client / behavior / fitness) so each
      *  kind's authoring parallelizes. Default off => one lane per AC. */
     splitAcsByKind?: boolean;
+    /** Parallel FEATURE lanes lever (distinct from parallelAcLanes, which is per-AC WITHIN a story).
+     *  Off (default) = features are driven one at a time (the serial /design -> /build -> /deploy or
+     *  /sprint). On = when >=2 features are ready, the orchestrator offers to fan them out, each in its
+     *  own git worktree + paired Lakebase branch (via `consort-drive --parallel` / feature-lane-coordinator).
+     *  This is the single home for the "run features in parallel" default + its cap. */
+    parallelFeatureLanes?: boolean;
+    /** CEILING on in-flight FEATURE lanes when parallelFeatureLanes is on (host-contention safety).
+     *  Default 2. */
+    parallelFeatureLaneCap?: number;
   };
   plan?: { sizing?: boolean };
   project?: {
@@ -97,7 +106,7 @@ export interface ConsortConfigFile {
 /** The non-model half of the resolved settings (build/plan/project) – the portion that
  *  needs no per-step model/effort machinery, so it resolves purely from the file here. */
 export interface ProjectFileSettings {
-  build: { loopGranularity: "story" | "ac" | "hybrid-a"; batchCap?: number; sessionScope: "story" | "cycle"; batchContractStories: boolean; parallelAcLanes: boolean; parallelAcLaneCap: number };
+  build: { loopGranularity: "story" | "ac" | "hybrid-a"; batchCap?: number; sessionScope: "story" | "cycle"; batchContractStories: boolean; parallelAcLanes: boolean; parallelAcLaneCap: number; parallelFeatureLanes: boolean; parallelFeatureLaneCap: number };
   plan: { sizing: boolean };
   project: {
     uiTrack: boolean;
@@ -143,6 +152,8 @@ export function resolveProjectSettings(projectDir: string): ProjectFileSettings 
     parallelAcLanes: file?.build?.parallelAcLanes ?? false,
     parallelAcLaneCap: file?.build?.parallelAcLaneCap ?? 8,
     splitAcsByKind: file?.build?.splitAcsByKind ?? false,
+    parallelFeatureLanes: file?.build?.parallelFeatureLanes ?? false,
+    parallelFeatureLaneCap: file?.build?.parallelFeatureLaneCap ?? 2,
   };
   const project = {
     uiTrack: file?.project?.uiTrack ?? true,

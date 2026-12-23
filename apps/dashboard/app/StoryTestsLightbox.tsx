@@ -398,6 +398,7 @@ export function TestBubbles({
 export function StoryTestsLightbox({
   feature,
   story,
+  lane,
   liveFeature,
   viewedIsLive,
   featureShipped,
@@ -413,6 +414,9 @@ export function StoryTestsLightbox({
 }: {
   feature: string;
   story: string;
+  // When this story's feature is a parallel LANE, its authored tests live in the lane's mirrored
+  // corpus, not the main project – pass the lane feature id so /api/story-tests reads from there.
+  lane?: string | null;
   // The live run's feature (the ONE run position) + whether the viewed story IS the live one. When
   // it is NOT (pinned / scrubbed / a past feature), the branch chip + live pass/fail are the LIVE
   // run's, not this story's, so they are rendered under a hard LIVE label.
@@ -459,6 +463,7 @@ export function StoryTestsLightbox({
     setError(null);
     const q = new URLSearchParams({ feature, story });
     if (mode) q.set("mode", mode);
+    if (lane) q.set("lane", lane);
     const poll = () => {
       fetch(`/api/story-tests?${q.toString()}`, { cache: "no-store" })
         .then((r) => r.json())
@@ -485,7 +490,7 @@ export function StoryTestsLightbox({
       alive = false;
       if (h) clearInterval(h);
     };
-  }, [feature, story, mode, atLive]);
+  }, [feature, story, mode, atLive, lane]);
 
   useEffect(() => {
     let alive = true;
@@ -679,6 +684,7 @@ function fmtCell(v: unknown): string {
 export function StoryTables({
   feature,
   story,
+  lane,
   atLive,
   atTs,
   testId,
@@ -688,6 +694,8 @@ export function StoryTables({
 }: {
   feature: string;
   story: string;
+  // Parallel LANE feature id (or null): routes /api/story-tables to the lane's mirrored captures.
+  lane?: string | null;
   atLive: boolean;
   // The playhead's ISO timestamp when scrubbed back (empty at the live edge). Passed to the route so
   // the tables/records are SCRUBBER-FAITHFUL: a test's rows appear only once the playhead reaches when
@@ -712,6 +720,7 @@ export function StoryTables({
     const poll = () => {
       const q = new URLSearchParams({ feature, story, testId });
       if (atTs) q.set("at", atTs);
+      if (lane) q.set("lane", lane);
       fetch(`/api/story-tables?${q.toString()}`)
         .then((r) => r.json())
         .then((d: { available?: boolean; tables?: TableData[] }) => {
@@ -727,7 +736,7 @@ export function StoryTables({
       alive = false;
       if (h) clearInterval(h);
     };
-  }, [feature, story, testId, atLive, atTs, reached]);
+  }, [feature, story, testId, atLive, atTs, reached, lane]);
 
   // The right panel always shows SOMETHING: a prompt when no test is current (nothing running, none
   // pinned), so the panel reads as "pick a test" rather than an empty void.
@@ -842,17 +851,18 @@ function drovePill(driver: string | null, idToType: Record<string, string>): Rea
 
 function TableCard({ t, idToType, testId }: { t: TableData; idToType: Record<string, string>; testId: string }) {
   const cols = t.columns.map((c) => c.name);
+  // RETRIEVED = the interaction READ capture (ORM `load` → the table-shaped rows this test read).
   const retrieved = t.retrieved ?? [];
-  const stored = t.stored ?? [];
-  const hasIO = retrieved.length + stored.length > 0; // precise per-test read/stored capture present
   const pairs = t.rows.map((r, i) => ({ r, driver: t.rowDrivers?.[i] ?? null }));
-  const mine = pairs.filter((p) => p.driver === testId);
-  // "filter by T#" count: the precise interactions (read + stored) when captured, else the snapshot-
-  // driven approximation (rows this test first produced — stored only).
-  const filteredCount = hasIO ? retrieved.length + stored.length : mine.length;
-  // Default ALWAYS opens FILTERED to this test (the "filter by T#" selection); the user flips to "all
-  // rows" for the full snapshot. A test that read or stored nothing shows the honest empty note in filtered
-  // mode rather than silently defaulting to the whole table.
+  // STORED/CHANGED = the whole-table snapshot rows ATTRIBUTED to this test. A row's value first appears
+  // in the snapshot of the test that produced OR changed it (the key is the full row), so a row this test
+  // UPDATED lands here with its new value. This is the table-shaped source of "what this test wrote",
+  // independent of the per-write interaction capture: a parameterized UPDATE's bound params
+  // (`quantity_1`, `sku_1`, …) are NOT the row, so rendering `t.stored` showed blank cells. The snapshot
+  // attribution is always the real row – covers INSERT and UPDATE, every test kind.
+  const changed = pairs.filter((p) => p.driver === testId).map((p) => p.r);
+  const filteredCount = changed.length + retrieved.length;
+  // Default opens FILTERED to this test; flip to "all rows" for the whole snapshot.
   const [showAll, setShowAll] = useState(false);
 
   const toggleBtn = (lbl: string, active: boolean, on: () => void) => (
@@ -868,7 +878,7 @@ function TableCard({ t, idToType, testId }: { t: TableData; idToType: Record<str
     <div style={{ fontSize: "0.56rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em", color: tone }}>{txt}</div>
   );
 
-  const nothingToShow = t.rows.length === 0 && !hasIO;
+  const nothingToShow = t.rows.length === 0;
 
   return (
     <div style={{ border: "1px solid var(--border-default)", borderRadius: radius.panel, padding: "10px 12px", display: "flex", flexDirection: "column", gap: 8 }}>
@@ -903,12 +913,12 @@ function TableCard({ t, idToType, testId }: { t: TableData; idToType: Record<str
           </div>
           {showAll ? (
             <MiniTable cols={cols} rows={t.rows} leadHeader="drove" leadCell={(_, i) => drovePill(t.rowDrivers?.[i] ?? null, idToType)} />
-          ) : hasIO ? (
+          ) : filteredCount > 0 ? (
             // Both sections ALWAYS render (consistent layout), each with its count; an empty one shows
-            // "none" rather than vanishing, so stored/retrieved sit in the same place across tests.
+            // "none" rather than vanishing, so changed/retrieved sit in the same place across tests.
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               {([
-                { title: "stored", tone: "var(--status-good-text)", rows: stored },
+                { title: "stored", tone: "var(--status-good-text)", rows: changed },
                 { title: "retrieved", tone: "var(--status-play)", rows: retrieved },
               ] as const).map(({ title, tone, rows }) => (
                 <div key={title} style={{ display: "flex", flexDirection: "column", gap: 3 }}>
@@ -921,14 +931,9 @@ function TableCard({ t, idToType, testId }: { t: TableData; idToType: Record<str
                 </div>
               ))}
             </div>
-          ) : mine.length > 0 ? (
-            <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-              <span style={{ fontSize: "0.56rem", color: "var(--text-faint)" }}>stored (approx — from snapshots; this test type doesn&apos;t capture reads)</span>
-              <MiniTable cols={cols} rows={mine.map((p) => p.r)} leadHeader="drove" leadCell={(_, i) => drovePill(mine[i]?.driver ?? null, idToType)} />
-            </div>
           ) : (
             <span style={{ fontSize: "0.66rem", color: "var(--text-faint)", lineHeight: 1.5 }}>
-              {testId} read or stored no rows in this table. Switch to “all rows” to see the table state.
+              {testId} neither changed nor read any rows in this table. Switch to “all rows” to see the table state.
             </span>
           )}
         </>

@@ -150,7 +150,11 @@ export const TEST_ANALYST_CATALOGUE: Record<string, TestAnalystCatalogueEntry> =
       "a layer its may_import forbids' test is redundant with the gate AND error-prone: it routinely " +
       "forgets to exclude the infrastructure session-factory module (app/database.py), is then " +
       "unsatisfiable on a correctly-layered tree, and the reflect gate bounces it lap after lap. DO " +
-      "emit fitness items for constraints the gate does NOT cover: config-from-env, and any " +
+      "emit fitness items for constraints the gate does NOT cover: config-from-env (shape it as \"no " +
+      "connection string is hard-coded under app/\", never as \"the app requires DATABASE_URL\" or \"fails " +
+      "fast without it\": the kit-owned app/database.py builds the engine from Lakebase connection " +
+      "metadata in .env (LAKEBASE_HOST / LAKEBASE_PROJECT_ID / LAKEBASE_BRANCH_ID, a runtime-minted token) " +
+      "and uses DATABASE_URL only as an optional override), and any " +
       "service-layer guard an NFR demands (e.g. a write-time rejection of an overcommitting / " +
       "negative-quantity write at the SERVICE layer – distinct from a DB CHECK constraint). Describe " +
       "such a guard so it survives the layering refactor: the service is called WITH its required " +

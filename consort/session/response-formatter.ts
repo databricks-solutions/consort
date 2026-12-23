@@ -15,6 +15,7 @@
 // contracts, e.g. the test-strategist owes a non-empty per-story test list whose
 // every item maps to one of the story's ACs (the S2 live-stall bug).
 
+import { storyRequiresE2eReason, featureDir } from "../gates/gate-conformance-guard.js";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { storyAcIds, readAcLayer, readAcArchitecturalNotes, featureTestListJson, acsDir, designGuideJson, designAssetsDir, architectureJson, dbDesignJson, featureSpecJson, storiesDir } from "../../consort/config/consort-paths.js";
@@ -246,6 +247,11 @@ function checkArchitect(args: FormatArgs, v: FormatViolation[]): void {
     }
   }
   checkNfrFitnessFunctions(consortDir, featureId, v);
+  // The spec gate's requires_e2e condition, enforced HERE where the AC layers are set: a story the
+  // human/PO flagged requires_e2e needs >=1 layer:"E2E" AC. Same check the gate runs, so the
+  // architect tags the client-facing AC in-turn instead of the gate refusing the story after design.
+  const e2eReason = storyRequiresE2eReason(featureDir(consortDir, featureId), story as string);
+  if (e2eReason) v.push({ artifact: `stories/${story}/acs`, problem: e2eReason });
 }
 
 /** Every NFR in the feature's architecture.json must carry a non-empty

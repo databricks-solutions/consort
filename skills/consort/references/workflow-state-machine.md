@@ -319,6 +319,13 @@ flowchart LR
 After the deploy gate, the orchestrator runs the promote phase: it opens the PR, waits for
 CI, surfaces the `promote` gate to the human, then merges the feature up to its parent tier.
 The deterministic steps compose `lakebase-scm-*`; the `promote` gate is the only HITL step.
+
+The PR's CI is the ONE full cross-feature regression gate: story deploys and the feature deploy verify
+only the feature's own test files. A first CI failure is not a halt. The drive re-runs the FULL suite
+locally once, so the deploy-verify self-heal routes (contamination, supersession, test-smell,
+integration, test-design) classify and repair it, re-verifies the repair, pushes it, and waits on CI
+again. A failure the full local suite does not reproduce, one no route repairs, or a second CI failure
+raises to the HIL.
 `shipped` (working software live, merged) is reached only here.
 
 ```mermaid
@@ -326,8 +333,10 @@ flowchart LR
     ORCH(("orchestr-<br/>ator")) -. routes .-> preparePr
     preparePr["① prepare-pr<br/>lakebase-scm-prepare-pr, push + open PR"] -. produces .-> pr(["pull request"])
     preparePr --> waitCi
-    waitCi["② wait-ci<br/>lakebase-scm-wait-ci, PR regression gate"] -. produces .-> ci(["CI green"])
+    waitCi["② wait-ci<br/>consort-ci-gate, the ONE full-regression gate"] -. produces .-> ci(["CI green"])
     waitCi --> PromoteGate
+    waitCi -->|CI failed, first time| reproduce["full suite locally<br/>deploy-verify self-heal"]
+    reproduce -->|repaired, re-push| waitCi
     HU(("human")) -. decides .-> PromoteGate
     PromoteGate{③ promote gate}
     PromoteGate -->|reject, fix| preparePr
@@ -342,7 +351,7 @@ flowchart LR
     classDef artifact fill:#F4F1E8,stroke:#B9A88F,stroke-width:1px,color:#0B2026;
     classDef frozen fill:#F4F1E8,stroke:#C9A227,stroke-width:3px,color:#0B2026;
     class ORCH orch;
-    class preparePr,waitCi,merge determ;
+    class preparePr,waitCi,reproduce,merge determ;
     class HU human;
     class pr,ci artifact;
     class pref frozen;

@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveSource } from "@/lib/sources";
+import { ReplaySource } from "@/lib/sources/replay";
+import { readLaneManifest } from "@/lib/consort";
 import type { SourceMode } from "@/lib/source";
 
 export const dynamic = "force-dynamic";
@@ -22,7 +24,15 @@ export async function GET(req: NextRequest) {
     const modeParam = params.get("mode");
     const requested: SourceMode | undefined =
       modeParam === "live" || modeParam === "replay" ? modeParam : undefined;
-    const { source } = resolveSource(requested);
+    // `?lane=<featureId>` reads a parallel lane's step outputs from its mirrored corpus (path from the
+    // trusted manifest, never the query), so a feature track's phase → artifacts drill-down is scoped
+    // to that feature.
+    const laneId = params.get("lane");
+    let source = resolveSource(requested).source;
+    if (laneId) {
+      const lane = readLaneManifest()?.lanes.find((l) => l.featureId === laneId);
+      if (lane) source = new ReplaySource(lane.recordDir, /* volatile */ true);
+    }
 
     // Gated on the capability + method presence, not on `mode === "replay"`, so a future live
     // source that can surface step outputs gets this for free and one that can't isn't asked.

@@ -21,7 +21,10 @@ that scaffold-time uses) does this immediately after copying the hook
 files into `.git/hooks/`:
 
 ```bash
-git -C "$REPO_ROOT" config --local core.hooksPath .git/hooks
+# ABSOLUTE path to the repo's COMMON git dir: a RELATIVE `.git/hooks` does not resolve inside a linked
+# worktree (there `.git` is a FILE), so the post-checkout hook never fired in a parallel feature lane and
+# a lane's .env kept naming a stale branch after a checkout.
+git -C "$REPO_ROOT" config --local core.hooksPath "$(git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir)/hooks"
 ```
 
 The pin exists because many Databricks contributors run a globally

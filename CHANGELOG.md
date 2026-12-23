@@ -4,6 +4,169 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.61] - 2026-12-22
+
+**Parallel feature development.** Consort now builds several features at once, each in its own isolated lane,
+and integrates each one onto the parent tier its siblings have already moved. Proven end to end on a real
+project: a serial sprint (4 features) and then a parallel sprint (3 features, cap 3) driven to merge with no
+human input past the intake and backlog gates. Requires `@databricks-solutions/lakebase-scm-utils` 0.3.22
+(pinned in this release).
+
+### Parallel feature development
+
+- **One door: `consort-drive --parallel`.** `consort-drive --parallel --features F2,F3,F4 [--only design|build|deploy] [--cap N]`
+  fans features out concurrently; no `--only` runs each feature's whole flow. `consort-drive --sprint <s> --parallel`
+  plans the sprint serially (planning is one shared sub-machine), then fans the committed backlog out **in the
+  same invocation**. `--gates proxy` drives every lane to done headlessly; `--gates interactive` halts each lane
+  at its own gates in a persistent worktree, reports every lane's halt with a lane-scoped approve command, and
+  resumes in place on re-run. `--cap` defaults to `build.parallelFeatureLaneCap`.
+- **Lane isolation.** Each lane runs a full `consort-drive --feature` in its own git worktree, on its own paired
+  Lakebase branch, with its own `.consort/`. Worktrees live under `~/.consort/lanes/<project>-<hash>/`
+  (`LAKEBASE_CONSORT_LANE_ROOT` overrides), not the OS temp dir, which macOS reaps mid-run. A lane's turns are
+  mirrored to the main project's `.consort/lanes/<feature>/`, so the dashboard keeps them after the worktree goes.
+  The per-AC lane executor was generalized (`withLane`) and reused for feature lanes.
+- **Config.** `build.parallelFeatureLanes` (default `false`) makes `/sprint` fan out without the flag;
+  `build.parallelFeatureLaneCap` (default `2`) caps in-flight lanes. The serial path is unchanged.
+- **The engine decides the path.** `consort-preflight` now reports `parallel`: when 2+ committed features share
+  a ready next phase it emits the exact `consort-drive --parallel` command, else `null`. `/consort:start` and the
+  Copilot `SKILL.md` render that choice (parallel vs one at a time) instead of reasoning about readiness.
+- **Delivery record.** A lane that merges is recorded in `.consort/sprints/<s>/delivered.json`; a re-run never
+  re-drives a delivered feature. A sprint whose backlog is all delivered reports a terminal `done` in `next.json`.
+- **The main record closes the sprint.** After the fan-out, the drive records each delivered feature as shipped
+  in the main agent log (once per feature) plus the run-terminal event, and rewrites the sprint's `next.json`;
+  before, the main board stayed on the sprint's plan gate.
+- **Lane manifest.** `.consort/parallel/lanes.json` lists each lane's feature, status
+  (`pending|running|waiting|ok|fail`), mirror dir and error. A new sprint clears the previous sprint's manifest.
+- **Lane phase chaining.** Each lane chains bounded phase drives from the engine's next action
+  (`next.json` `primary_action.lane`), so a story back in design (a revise, a reopen) runs the right phase.
+  `reopen-spec-defect` is now a build-lane action: classed as design, the build leaf stopped before it and the
+  design leaf could not derive it, so the lane failed as stuck.
+- **Lane hygiene.** The drive migrates a lane's paired branch to head before building (a fork carries no
+  schema). A merged feature skips the branch checkout and DB prep (the merge released its branch). `.env` is
+  re-paired with the claimed branch after the drive's checkout and after a spec-defect reopen, so it never names
+  a deleted experiment branch. Lane teardown (and `consort-reset-feature`) stops the app servers a lane's deploys
+  left running; `consort-reap-lane-servers` clears orphans from earlier runs.
+
+### Rebase-and-revise onto a moved parent tier
+
+- **`consort-integrate` / the `integrate-parent` action.** Before a finished feature's deploy, if its parent tier
+  moved on (a sibling merged first), the drive squash-rebases the feature onto `origin/<parent>` (backup ref
+  `refs/consort/pre-integrate/<branch>`), re-points its unshipped migrations onto the parent's head, and
+  re-forks its Lakebase branch from the parent. Kit drive-state files resolve by rule (scm-utils 0.3.22); real
+  code conflicts go to a Navigator `assess-rebase` turn (writes `integration-directives.json`) and a Driver
+  `revise-rebase` turn, then the rebase completes and the feature deploy verifies the integrated code.
+- **Integration deploy-verify signal.** A feature deploy that fails right after a rebase routes one Navigator
+  assess and Driver revise (product code allowed) before any HIL.
+
+### CI is the single full-regression gate
+
+- **Scoped local deploys.** Story deploys and the feature deploy verify only the feature's own test files (the
+  files it added or changed since forking its parent, handed to `run-tests.sh` as `SFTDD_SCOPE_FILES`); the PR's
+  CI runs the full cross-feature suite. `LAKEBASE_CONSORT_STORY_DEPLOY_SCOPE=full` opts back into the full suite.
+- **CI failures self-heal.** `wait-ci` now runs `consort-ci-gate`. A first CI failure is recorded
+  (`features/<F>/ci-failure.json`) and routed: the full suite re-runs locally so the deploy-verify self-heal
+  routes classify and repair it, the repair is re-verified once, then `ci-repush` commits and pushes it and
+  waits on CI again. A failure the full local suite does not reproduce, one no route repairs, or a second CI
+  failure raises to the HIL.
+- **Dependence signal.** A scoped story verify that fails while the same verify unscoped passes (a test leaning
+  on another feature's rows) routes the assess -> refactor repair instead of a HIL.
+
+### New commands
+
+- `consort-ci-gate wait|repush`: the CI gate above.
+- `consort-integrate --feature <F>`: rebase-and-revise onto the parent tier.
+- `consort-reset-feature --feature <F>`: return one feature to not-started (its kept lane worktree, its Lakebase
+  subtree leaf-first with the matching git branches, its lane mirror). Dry-run by default; `--yes --confirm <F>`
+  performs it; refuses a delivered feature and a live drive.
+- `consort-reap-lane-servers [--yes]`: stop app servers left running from removed lane worktrees.
+- `consort-register-runner --owner <o> --repo <r>`: register and start the repo's self-hosted Actions runner
+  (idempotent); the one helper `setup.sh` and the rehydrate runbook call.
+- `lakebase-remove-project [--project-dir <dir>] [--yes --confirm <name>]`: tear down everything
+  `lakebase-create-project` made (runner, GitHub repo, Lakebase project with a hard purge, the dir, its lane
+  worktrees). Dry-run by default.
+
+### Build- and design-lane routing fixes
+
+- **Spec-defect reopen.** A GREEN assess that finds the story's own test wrong (`--spec-defect --from <role>`)
+  reopens the story from that role (`consort-experiment reopen`), at most twice, before any HIL.
+- **Test-only repairs.** A repair whose fix edits only test files keeps the Driver repair and puts exactly those
+  test files on its allowlist (the Driver previously refused it every round).
+- **Evolutionary design for downstream findings.** A spec-defect whose wrong tests belong to an already accepted
+  story deprecates those tests in favour of the current story (superseded), notes it on the ledger, and carries
+  the finding to `planning/carry-forward.md`, which the next propose reads. Accepted work is never unwound.
+- **Architect revises reach the architect.** A story sent back to the architect by the reflection gate is never
+  re-projected from the canon (that re-emitted the same layers until the cap raised). A `requires_e2e` story with
+  no E2E AC routes a bounded architect revise at its spec gate instead of a HIL.
+- **Gate rejections are recorded.** When the Human Proxy rejects the gate the drive asked for, it writes an
+  escalation with the reason and remedy; before, the drive re-derived the same approve until the stall guard
+  aborted with nothing on record.
+- **Request-contract reconciliation.** A required request field whose `since_story` belongs to an earlier
+  feature (a carried-forward contract) no longer flags this feature's writers as unreconciled prior writers.
+- **New test smells.** `backend-test-mock` flags a happy-path `unittest.mock` stand-in for the repository,
+  session or service (the reject-before-DB spy stays allowed); checked in the feature's own tests at authoring and
+  in the failing test's file at deploy-verify, where it routes the Driver repair. A feature deploy failure in a
+  test the feature authored routes a `test-design` assess. A column made NOT NULL or FK-bound by a migration is
+  treated as supersession (tightening) when an earlier test's fixture omits it.
+- **Ledger and stop state.** prepare-pr commits the tracked drive state first (`consort-pipeline commit-ledger`),
+  so the merged ledger shows the last story accepted. `consort-drive --stop` rewrites `next.json` for the
+  feature in flight. A `scaffold-defect` smell naming files the project itself authored is not recorded as
+  blocking.
+- **Planning across sprints.** A later sprint proposes only candidates no other sprint owns; the propose turn
+  reuses feature IDs from `intake/answers.md` and folds carry-forward findings in; `consort-sync-backlog`
+  refuses an ID that was never proposed. Design-system client files are committed with the planning corpus, so
+  they never dirty the tree before a feature claim. `consort-upgrade` gates on the drive's own recorded pid.
+- **Design artifacts.** `db-design.json` `schema_changes[].realizes_invariants` names the change that realizes a
+  `migration_reversible` invariant when several stories migrate the same table; the migration-reversibility
+  canon distinguishes a migration that creates its table from one that alters a pre-existing table; NFR
+  sub-bullets belong to their parent requirement; an E2E that relies on ambient seeded data is flagged
+  (`--e2e-exempt` for a populated-view AC the architect exempts).
+
+### Agent canon (Claude and Copilot, in lockstep)
+
+- `navigator.md`, `test-strategist.md`, `dba.md`, `architect-reviewer.md`, `spec-author.md` and their Copilot
+  `*.agent.md` copies: the migration-reversibility shapes, the `--spec-defect --from <role>` routes, config from
+  the environment, `realizes_invariants`, the reference-data seed in the migration plan, the populated-view
+  `--e2e-exempt`, real browser tests for E2E ACs, and reading feature IDs from `intake/answers.md`.
+- `workflow-state-machine.md`: the CI gate as the one full-regression gate and the CI-failure route.
+
+### Dashboard
+
+- **Sprint view.** `SprintTracks` shows every feature of the sprint as a swimlane under one wall-clock playhead,
+  serial or parallel (a serial sprint is a cap-1 board); `/api/parallel` folds each lane's mirror to the
+  playhead. Selecting a feature scopes the orchestrator box to that lane (its focus, its blocker, or the
+  coordinator's error for a lane that stopped without an escalation).
+- **Live data stays live.** Polls run serially (a new request only after the previous one settles), so slow
+  responses no longer pile up, fill the browser's connection pool and freeze the board on the previous lane set.
+  The lane set always comes from the live poll, also while the playhead is parked.
+- **Consolidated event log.** Lanes sharing one corpus no longer repeat every event once per lane; an event
+  tagged with no feature (planning, the orchestrator's own beats) is shown unbadged.
+- **Issue owner.** A spec-defect raise shows the role the kit's remedy names (`--from <role>`).
+- Lane graph and topology layout fixes (revise bus, skip arcs, rebase/review drops), lane status labels, turn
+  drill-down from a lane, and theme/card-state fixes.
+
+### Scaffold templates (from scm-utils 0.3.22)
+
+- `run-tests.sh` honors `SFTDD_SCOPE_FILES` (scoped pytest / Vitest / Playwright) and resets the verify child's
+  schema with `DROP SCHEMA ... CASCADE` so migration-seeded rows are present, as in CI.
+- `install-hook.sh` sets an absolute `core.hooksPath`, so the post-checkout hook fires in a lane worktree.
+- `flyway-migrate.sh` names a deleted branch as the cause ("branch id not found") instead of blaming expired auth.
+- The CI workflows probe the npm proxy with a ranged GET (the proxy answers HEAD with 405).
+- `.gitignore` ignores `.consort/deploy/local.pid` and `.consort/deploy/serve-registry.json`.
+
+### Other
+
+- `bootstrap.sh` recovers a stuck Claude plugin marketplace cache (drops and re-clones the frozen catalog).
+- Tests run lane worktrees under a temporary `LAKEBASE_CONSORT_LANE_ROOT`.
+- Design docs: `docs/design/parallel-feature-build-lanes.md` and `docs/design/multi-feature-structure-findings.md`;
+  runbook `docs/runbooks/create-snapshot/`.
+- 40+ new BDD test files cover the lanes, coordinator, delivery, sprint close, rebase-and-revise, the CI gate,
+  feature reset, lane servers and every routing fix above.
+
+### Upgrading
+
+Pinned to scm-utils 0.3.22. No config change is required; parallel fan-out is off unless you pass `--parallel`
+or set `build.parallelFeatureLanes`, and the serial sprint behaves as before.
+
 ## [0.4.60] - 2026-12-10
 
 - **`dist/` is no longer committed to git; the plugin resolves the kit from npm.** The plugin ships source only. `commands/start.md` and `bootstrap.sh` resolve the kit root via `scripts/resolve-consort-root.sh`, which fetches `@databricks-solutions/consort` at the plugin's own version into the same version-keyed cache a scaffolded project's `./scripts/lk` uses. The resolver's directory selection is hardened to skip an older pre-resolver install and to honor `LAKEBASE_KIT_DIR`. Released consumers (version-tag pins) resolve the registry tarball and are unaffected.

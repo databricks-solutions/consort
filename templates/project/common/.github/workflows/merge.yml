@@ -84,7 +84,9 @@ jobs:
           # cannot serve the tarball yet: a freshly-published version is blocked by
           # the proxy's same-day security screen for ~24h (a staging merge then fails
           # on npx ETARGET), and a branch/SHA ref only ever has GitHub. Probe the
-          # tarball URL once and pick the source that actually serves it, so a
+          # tarball URL once (a ranged GET, NOT a HEAD: the corporate npm proxy answers HEAD
+          # with 405 while serving GET, so a HEAD probe always fell back to GitHub, whose
+          # tag tarball carries no built dist) and pick the source that actually serves it, so a
           # same-day publish never stalls CI.
           SPEC=""
           case "$SCM_UTILS_REF" in
@@ -92,7 +94,7 @@ jobs:
           esac
           if [ -n "$SPEC" ]; then
             TARBALL_URL="$(npm view "${SPEC}" dist.tarball 2>/dev/null || true)"
-            if [ -z "$TARBALL_URL" ] || ! curl -fsSI --max-time 15 "$TARBALL_URL" >/dev/null 2>&1; then
+            if [ -z "$TARBALL_URL" ] || ! curl -fsS --max-time 15 -r 0-0 -o /dev/null "$TARBALL_URL" >/dev/null 2>&1; then
               echo "resolve-substrate: registry cannot serve ${SPEC} yet (same-day publish screen); falling back to GitHub."
               SPEC=""
             fi

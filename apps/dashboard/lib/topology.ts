@@ -145,8 +145,13 @@ export const PHASE_TO_NODE: Record<string, string> = {
   refactor: "build",
   review: "build",
   repair: "build",
+  reauthor: "build",
   assess: "build",
   "assess-refactor": "build",
+  // rebase-and-revise (the completed feature integrated onto its moved-on parent): the Navigator's
+  // assess-rebase lights its review/assess box, the Driver's revise-rebase its own squash/revise box.
+  "assess-rebase": "build",
+  "revise-rebase": "build",
   // ship
   deploy: "deploy",
   promote: "promote",
@@ -510,6 +515,10 @@ const DESIGN_LANE: Lane = {
     ["d-dba", "d-ts"],
     ["d-ts", "d-nav"],
     ["d-nav", "d-gate"],
+    // The next design cycle: after the navigator reflects, the loop returns to the spec-author's
+    // acceptance-criteria step (d-spec). Non-branch -> green "next cycle" arc ABOVE the row (distinct
+    // from the amber revise-on-findings bus below).
+    ["d-nav", "d-spec"],
   ] as const,
   // reflect findings route back to the owning author (bounded revise) — the spec-author (an
   // AC/spec defect), the UX designer (an E2E/client AC whose surface the IA does not name, the
@@ -529,9 +538,12 @@ const BUILD_LANE: Lane = {
       role: "navigator",
       label: "Navigator",
       sub: "write failing test (RED)",
+      // reauthor: the Navigator re-writing a RED test the build lane flagged (a resilience smell's
+      // one-shot re-author) is the same test-writing box.
       match: {
         role: "navigator",
         phase: "red",
+        buildModeAny: ["reauthor"],
         buildModeNot: ["reflect", "review", "assess", "assess-refactor", "assess-deploy"],
       },
     },
@@ -550,7 +562,7 @@ const BUILD_LANE: Lane = {
         // permissive-green/supersession turn lit b-green and b-perm never lit; `refactor-superseded`
         // (b-perm) + `refactor`/`repair`/`refactor-deploy` (their own steps) were already excluded.
         role: "driver",
-        buildModeNot: ["refactor", "repair", "refactor-superseded", "refactor-deploy", "green-superseded"],
+        buildModeNot: ["refactor", "repair", "refactor-superseded", "refactor-deploy", "green-superseded", "revise-rebase"],
       },
     },
     {
@@ -563,8 +575,10 @@ const BUILD_LANE: Lane = {
       // two rows — the branch is carried by the outgoing edges (refactor vs repair/perm/hil), not a
       // separate card. Matches review + assess + assess-refactor; NOT `assess-deploy` (that is the
       // DEPLOY lane's dp-assess — a deploy-verify contamination check, a different lane's Navigator).
-      sub: "review / assess",
-      match: { role: "navigator", buildModeAny: ["review", "assess", "assess-refactor"] },
+      // + `assess-rebase`: once the feature is complete and its parent tier moved on, the same Navigator
+      // judgment plans how to reconcile the rebase conflicts (the yellow `rebase` arm to the Driver).
+      sub: "review / assess / rebase",
+      match: { role: "navigator", buildModeAny: ["review", "assess", "assess-refactor", "assess-rebase"] },
     },
     {
       id: "b-refactor",
@@ -590,6 +604,16 @@ const BUILD_LANE: Lane = {
       match: { role: "driver", buildModeAny: ["green-superseded", "refactor-superseded"] },
     },
     {
+      // Rebase-and-revise: the completed feature was squash-rebased onto its moved-on parent tier; the
+      // Driver resolves the conflicts the Navigator planned (code + tests: both features must hold).
+      id: "b-rebase",
+      role: "driver",
+      label: "Driver",
+      sub: "squash / revise",
+      branch: true,
+      match: { role: "driver", buildModeAny: ["revise-rebase"] },
+    },
+    {
       id: "b-hil",
       role: null,
       label: "Raise to HIL",
@@ -611,15 +635,19 @@ const BUILD_LANE: Lane = {
     ["b-green", "b-review"],
     ["b-review", "b-refactor"],
     ["b-refactor", "b-red"],
-    ["b-refactor", "b-accept"],
+    // The gate is reached from the Navigator's assess decision (review -> accept): once the assess is
+    // clean, the story goes to the acceptance gate – drawn from the navigator, not from refactor.
+    ["b-review", "b-accept"],
   ] as const,
   backEdges: [
     // Green ISN'T green until the honest-GREEN verify (the driver's real-branch suite run, logged as
     // cycle.verified) passes — verify is the gate INSIDE green, not a separate step. A failing verify
     // flows into the navigator's review/assess (b-review), which fans out to repair (regression),
-    // permissive-green (supersession), or raise-to-HIL (genuine) — the assess outcomes.
+    // permissive-green (supersession), or raise-to-HIL (genuine) – the assess outcomes. repair/perm are
+    // drawn inline on the main row AFTER refactor; these yellow arms point forward to them.
     ["b-review", "b-repair", "regression"],
     ["b-review", "b-perm", "supersession"],
+    ["b-review", "b-rebase", "rebase"],
     ["b-review", "b-hil", "genuine"],
   ] as const,
 };
@@ -735,9 +763,11 @@ const DEPLOY_LANE: Lane = {
     ["dp-promgate", "dp-merge"],
   ] as const,
   backEdges: [
-    ["dp-verify", "dp-assess", "verify fails"],
-    ["dp-assess", "dp-refactor", ""],
-    ["dp-refactor", "dp-deploy", "re-deploy"],
+    // The deploy self-heal (navigator assess-deploy + driver scope-deploy) collapses INTO the Verify +
+    // Deploy boxes – those states flash the box in the navigator/driver colour rather than drawing their
+    // own boxes (see COLLAPSE in LaneGraph). What remains visible is the recovery LOOP: a failed verify
+    // re-deploys, drawn as one yellow dashed back-edge verify -> deploy.
+    ["dp-verify", "dp-deploy", "re-deploy"],
     ["dp-assess", "dp-hil", "genuine"],
     ["dp-pr", "dp-promote-hil", "fails"],
     ["dp-ci", "dp-promote-hil", "CI red"],

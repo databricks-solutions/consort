@@ -1,3 +1,6 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { defineConfig } from "vitest/config";
 
 // Tests in templates/** are scaffolded artifacts that ship with USER
@@ -6,6 +9,10 @@ import { defineConfig } from "vitest/config";
 // They're meant to run AFTER scaffold, not as part of our test suite.
 export default defineConfig({
   test: {
+    // Lane worktrees default to ~/.consort/lanes (consort/experiment/lane-root.ts: never the OS temp dir,
+    // which macOS reaps). Tests that create real lanes must not litter the home dir, so point the lane root
+    // at a throwaway temp dir for the whole run (an explicit override in the environment still wins).
+    env: { LAKEBASE_CONSORT_LANE_ROOT: process.env.LAKEBASE_CONSORT_LANE_ROOT ?? mkdtempSync(join(tmpdir(), "consort-test-lanes-")) },
     include: ["tests/**/*.test.ts", "tests/**/*.test.js"],
     // The driver-green setup bundle's code-assets (green + *-seed) are SCAFFOLD FIXTURES: a recorded app
     // tree with its own client tests, meant to run AFTER scaffold (against a real project), NOT as part of

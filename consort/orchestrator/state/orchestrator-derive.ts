@@ -108,6 +108,7 @@ export interface StoryArtifactProbe {
   specDefectAc(story: string): string | null;
   /** The design role a spec-defect recommends re-authoring (the test-list owner by default). */
   specDefectFromRole(story: string): string;
+  specDefectReopens(story: string): number;
   /** The open AC the Navigator assessed as a genuine regression that is NOT driver-fixable
    *  (no fix directive – confirmed, issue #200), or null. Drives a DIRECT raise-to-hil with
    *  the diagnosis, never doomed Driver green attempts for the full fixAttempts budget. */
@@ -276,6 +277,7 @@ function storyView(
       greenSupersededAc: probe.greenSupersededFailureAc(id),
       specDefectAc: probe.specDefectAc(id),
       specDefectFromRole: probe.specDefectFromRole(id),
+      specDefectReopens: probe.specDefectReopens(id),
       greenUnfixableAc: probe.greenUnfixableAc(id),
       greenUnfixableDiagnosis: probe.greenUnfixableDiagnosis(id),
       // This drive IS a coordinator-spawned per-AC lane (CONSORT_AC_LANE). A lane does

@@ -6,10 +6,10 @@
 // driver re-dispatched it forever.
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, readFileSync } from "fs";
-import { execSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, readFileSync, cpSync } from "fs";
+import { execSync, execFileSync } from "node:child_process";
 import { tmpdir } from "os";
-import { join } from "path";
+import { join, dirname } from "path";
 import {
   beginNextPendingCycle,
   greenOpenCycle,
@@ -54,6 +54,22 @@ function cyclesFor(ac: string): Record<string, unknown>[] {
     files = [];
   }
   return files.map((f) => JSON.parse(readFileSync(join(dir, f), "utf8")));
+}
+
+/** Copy the seeded consort tree into a fresh git project with a clean commit, so the cycle's migration-touch
+ *  detection reads a real working tree (the shared fixture's parent is the system temp dir, not a repo). */
+function inCleanGitProject(src: string): string {
+  const proj = mkdtempSync(join(tmpdir(), "cyc-proj-"));
+  const dst = join(proj, ".consort");
+  cpSync(src, dst, { recursive: true });
+  const git = (...a: string[]) => execFileSync("git", a, { cwd: proj, stdio: "ignore" });
+  git("init", "-q", "-b", "experiment-s1-exp1"); // a build branch: the commit guard refuses a tier branch
+  git("config", "user.email", "t@example.com");
+  git("config", "user.name", "t");
+  git("config", "core.hooksPath", "/dev/null");
+  git("add", ".");
+  git("commit", "-q", "-m", "init");
+  return dst;
 }
 
 beforeEach(() => {
@@ -145,11 +161,57 @@ describe("cycle-record: orchestration stamps RED/GREEN the probe can read", asyn
     ];
     writeJson(join(tdd, "features", F, "test-list.json"), { feature_id: F, items });
     writeJson(join(tdd, "features", F, "stories", S, "test-list-per-story.json"), { feature_id: F, story_id: S, items });
-    beginNextPendingCycle({ consortDir: tdd, featureId: F, story: S }); // T1 (AC1)
+    const consortDir = inCleanGitProject(tdd); // a clean tree: this cycle touched no migration
+    beginNextPendingCycle({ consortDir, featureId: F, story: S }); // T1 (AC1)
+    let seen: string[] | undefined;
+    const spy: GreenVerifier = async (a) => { seen = a.storyTestIds; return { passed: true, summary: "ok" }; };
+    await greenOpenCycle({ consortDir, featureId: F, story: S, verify: spy });
+    expect(seen).toEqual(["T1", "T2"]); // AC1 only; T3 (AC2) excluded per cycle
+  });
+
+  it("a cycle that TOUCHED a migration re-runs the WHOLE story's tests (the F2/S1 unplanned-migration class)", async () => {
+    // Action Tracker F2/S1: the AC1 cycle added an unplanned seed migration that broke AC2's already-green
+    // migration fitness test (T38); the AC1-scoped verify never re-ran T38, so it first failed at the deploy.
+    writeJson(join(tdd, "features", F, "stories", S, "acs", "AC2.json"), { id: "AC2", layer: "API", text: "also" });
+    const items = [
+      { id: "T1", description: "a", ac_id: "AC1", status: "pending" },
+      { id: "T2", description: "b", ac_id: "AC1", status: "pending" },
+      { id: "T3", description: "c", ac_id: "AC2", status: "pending" },
+    ];
+    writeJson(join(tdd, "features", F, "test-list.json"), { feature_id: F, items });
+    writeJson(join(tdd, "features", F, "stories", S, "test-list-per-story.json"), { feature_id: F, story_id: S, items });
+    const consortDir = inCleanGitProject(tdd);
+    const proj = dirname(consortDir);
+    mkdirSync(join(proj, "alembic", "versions"), { recursive: true });
+    writeFileSync(join(proj, "alembic", "versions", "20261221100000_seed_people.py"), "revision = 'x'\n");
+    beginNextPendingCycle({ consortDir, featureId: F, story: S }); // T1 (AC1)
+    let seen: string[] | undefined;
+    const spy: GreenVerifier = async (a) => { seen = a.storyTestIds; return { passed: true, summary: "ok" }; };
+    await greenOpenCycle({ consortDir, featureId: F, story: S, verify: spy });
+    expect(seen?.sort()).toEqual(["T1", "T2", "T3"]);
+  });
+
+  it("a story-loop BATCH cycle's verify covers EVERY test it greens, not just the anchor AC's", async () => {
+    // Action Tracker r2 F1/S1: cycle-001 was anchored on AC1 but batched the whole story (T1-T36). The AC1
+    // scope ran only AC1's tests, so another AC's broken pytest-bdd scenario (T17) was stamped green
+    // unverified and first failed at the story deploy.
+    writeJson(join(tdd, "features", F, "stories", S, "acs", "AC2.json"), { id: "AC2", layer: "API", text: "also" });
+    const items = [
+      { id: "T1", description: "a", ac_id: "AC1", status: "pending" },
+      { id: "T2", description: "b", ac_id: "AC1", status: "pending" },
+      { id: "T3", description: "c", ac_id: "AC2", status: "pending" },
+    ];
+    writeJson(join(tdd, "features", F, "test-list.json"), { feature_id: F, items });
+    writeJson(join(tdd, "features", F, "stories", S, "test-list-per-story.json"), { feature_id: F, story_id: S, items });
+    beginNextPendingCycle({ consortDir: tdd, featureId: F, story: S }); // anchor T1 (AC1)
+    const cdir = join(tdd, "cycles", F, S, "AC1");
+    const cfile = join(cdir, readdirSync(cdir).find((f) => f.startsWith("cycle-"))!);
+    const c = JSON.parse(readFileSync(cfile, "utf8"));
+    writeJson(cfile, { ...c, test_ids: ["T1", "T2", "T3"] }); // the batch covers AC2's T3 too
     let seen: string[] | undefined;
     const spy: GreenVerifier = async (a) => { seen = a.storyTestIds; return { passed: true, summary: "ok" }; };
     await greenOpenCycle({ consortDir: tdd, featureId: F, story: S, verify: spy });
-    expect(seen).toEqual(["T1", "T2"]); // AC1 only; T3 (AC2) excluded per cycle
+    expect(seen?.sort()).toEqual(["T1", "T2", "T3"]);
   });
 
   it("greenOpenCycle FALLS BACK to the full story scope when the open AC has no matching items (mis-tag safety)", async () => {

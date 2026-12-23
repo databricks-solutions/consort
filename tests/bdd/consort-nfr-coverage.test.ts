@@ -202,3 +202,32 @@ describe("scanFeatureConformance: enforces NFR coverage once architecture.json e
     expect(featureCov?.ok).toBe(true);
   });
 });
+
+describe("parseRequiredNfrs: an R<n> item's indented sub-bullets are its own clauses, not id-less items", () => {
+  // The action-tracker nfrs.md: R3 carries three indented sub-points. They were read as three
+  // Required items with no R<n> id, failing feature-complete conformance on a correct nfrs.md.
+  const nfrs = [
+    "## Required",
+    "",
+    "- **R3 — Imported history survives and renders cleanly.** The seeded 18-month",
+    "  history renders without breaking the UI:",
+    '  - An action with **no due date** shows an explicit "no due date" and is',
+    "    never treated as overdue.",
+    "  - An action whose owner has **left** still renders, never as a null or dangling",
+    "    reference.",
+    "  - An empty meeting shows an explicit empty state, never a blank page.",
+    "- **R4 — Clear, field-named validation.** Messages name the field.",
+    "",
+    "## Preferences",
+    "- terse copy",
+  ].join("\n");
+
+  it("parses R3 and R4 only", () => {
+    expect(parseRequiredNfrs(nfrs).map((r) => r.id)).toEqual(["R3", "R4"]);
+  });
+
+  it("still flags a SAME-LEVEL bullet with no id", () => {
+    const missing = nfrs.replace("- **R4 — Clear", "- Clear");
+    expect(parseRequiredNfrs(missing).map((r) => r.id)).toEqual(["R3", null]);
+  });
+});

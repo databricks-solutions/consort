@@ -2,6 +2,7 @@
 // over SprintEffects (order assertions); the backlog manifest + sprint planning
 // readState are the I/O helpers the CLI uses to build the real effects.
 
+import { recordFeatureDelivered } from "../../consort/experiment/sprint-delivery";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -106,6 +107,15 @@ describe("a FINISHED sprint parks at a clean `done` stop (not the stale planning
     const state = deriveSprintPlanningState(tdd, SPRINT);
     expect(state.sprintDelivered).toBe(false);
     expect(buildNextSnapshot("sprint", state, { sprint: SPRINT }).primary_action.kind).not.toBe("done");
+  });
+
+  it("a PARALLEL sprint counts its delivery record (lanes keep the story pipelines; Action Tracker sprint 2)", () => {
+    writeSprintBacklog(tdd, { sprint: SPRINT, features: [{ id: "F1-x" }, { id: "F2-y" }] });
+    completeFeature("F1-x"); // F2-y shipped from its lane: no pipeline in this corpus, but recorded delivered
+    recordFeatureDelivered(tdd, SPRINT, "F2-y");
+    const state = deriveSprintPlanningState(tdd, SPRINT);
+    expect(state.sprintDelivered).toBe(true);
+    expect(buildNextSnapshot("sprint", state, { sprint: SPRINT }).primary_action.kind).toBe("done");
   });
 
   it("an empty backlog is NOT delivered (nothing shipped => not a terminal done)", () => {

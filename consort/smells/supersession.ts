@@ -472,6 +472,10 @@ export function composeAssessedGreenFailure(
   return {
     assessed: true,
     summary: prior?.summary ?? "",
+    // KEEP the verify's captured failure output through the assessment. Dropping it left the record
+    // (and so the HIL a non-fixable verdict raises) with only the Navigator's prose, so a failure the
+    // assess could not root-cause (e.g. a transiently unseeded verify DB) was undiagnosable from disk.
+    ...(prior?.failureOutput ? { failureOutput: prior.failureOutput } : {}),
     ...(prior?.fixAttempts !== undefined ? { fixAttempts: prior.fixAttempts } : {}),
     ...(regression?.diagnosis ? { diagnosis: regression.diagnosis } : {}),
     ...(regression?.fixDirective ? { fixDirective: regression.fixDirective } : {}),

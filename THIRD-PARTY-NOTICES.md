@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-_@databricks-solutions/consort v0.4.60_
+_@databricks-solutions/consort v0.4.61_
 
 This project depends on and distributes the following third-party packages (the production dependency closure resolved from the installed, hoisted `node_modules`). Each package is the property of its authors and is distributed under the license listed. Full license texts are available in each package's repository.
 

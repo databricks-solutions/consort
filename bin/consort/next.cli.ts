@@ -20,6 +20,7 @@ interface ParsedArgs {
   approver?: string;
   noSizing?: boolean;
   json?: boolean;
+  unbounded?: boolean;
   help?: boolean;
 }
 
@@ -37,6 +38,7 @@ function parseArgs(argv: string[]): ParsedArgs {
       case "--approver": out.approver = argv[++i]; break;
       case "--no-sizing": out.noSizing = true; break;
       case "--json": out.json = true; break;
+      case "--unbounded": out.unbounded = true; break;
       case "--help":
       case "-h": out.help = true; break;
       default:
@@ -63,6 +65,8 @@ Flags:
   --feature <F>    Feature/story scope (or pass the id as a bare argument)
   --sprint <S>     Sprint scope (planning)
   --json           Print the snapshot as JSON (the machine contract) instead of text
+  --unbounded      Feature scope: derive the next action under the FULL drive transition, ignoring
+                   the last run's --only bound (the whole-flow sprint coordinator's view)
   --approver <n>   Fill this approver into the enact commands (default: <you> placeholder)
   --project-dir <d>  Project root (default: cwd)
   --consort-dir <d>  Artifact root (default: ./${ARTIFACT_ROOT}, honors legacy roots; aliases: --sftdd-dir, --tdd)
@@ -105,6 +109,8 @@ function main(): number {
     ? buildNextSnapshot("sprint", deriveSprintPlanningState(consortDir, args.sprint, { skipSizing: !!args.noSizing }), ctx)
     : readFeatureNextSnapshot(consortDir, args.feature!, projectDir, {
         ...ctx,
+        // --unbounded: the FULL transition ("full" bound), not the last run's durable --only bound.
+        ...(args.unbounded ? { bound: "full" } : {}),
         uiTrack: resolveConsortSettings({ projectDir }).project.uiTrack,
         // The promote gate's required --promote-ref is the feature's canonical
         // branch, recorded in the SCM workflow state at claim (FEIP-8019).

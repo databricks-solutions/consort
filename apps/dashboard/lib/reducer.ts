@@ -33,6 +33,7 @@ import {
   gatesFromLog,
   reduceAgents,
   resolverFor,
+  resolverFromRemedy,
   storiesFromLog,
   blockersFromLog,
   featureIdOf,
@@ -89,48 +90,63 @@ export function focusOf(s: {
   return { kind: "idle" };
 }
 
-// The ONE raise-to-HIL terminal an open escalation is parked on, so ONLY that lane's HIL box
-// flashes red (was: every lane's, because the focus carried no locus).
+// The step an open escalation was RAISED FROM – the working box that flashes red (the "HIL = red
+// outline on the live box" language, shared with the gate current-HIL). It is the escalation's SOURCE
+// step, NOT the raise-to-HIL terminal: the terminals are no longer drawn as their own boxes (a raise
+// reads as the source box going red + the orchestrator's notes), so the locus points at the origin.
+//
+// Each raise-to-HIL terminal has a single source edge in the topology, so the source is deterministic:
+//   d-hil   ← d-nav      (design: navigator escalate)
+//   b-hil   ← b-review   (build: assess finds a genuine defect)
+//   dp-hil  ← dp-assess  (deploy: verify-assess)
+// The promote terminal (dp-promote-hil) has THREE converging SCM sources (prepare-pr/wait-ci/merge),
+// so the focus can't name the exact one – default to `dp-pr` (prepare-pr, the SCM entry).
 //
 // 1. The escalation SOURCE is the most specific origin: `deploy-verify` is the deploy lane's
-//    verify-assess terminal; the driver/spec-defect/auth escalations arise in the build loop.
+//    verify-assess; the driver/spec-defect/auth escalations arise in the build loop's assess.
 // 2. Everything else (a design-reflect `smell:*`, a genuine-regression HIL, a promote SCM failure)
 //    belongs to the lane the run is PARKED in. The `escalation.raised` event matches no lane step,
 //    so `laneCurrent` is usually NULL at the park — the reliable signal is the lifecycle node the run
 //    is at (`activeNode` = nodeForPhase of the phase in force, e.g. `design` while the navigator
-//    reflects). Fall back to laneCurrent, then null (intake/plan have no HIL box → nothing flashes).
-function escalationStepId(
+//    reflects). Fall back to laneCurrent, then null (intake/plan have no source box → nothing flashes).
+export function escalationStepId(
   blocker: Blocker | undefined,
   topology: Pick<DashboardState["topology"], "activeNode" | "laneCurrent">,
 ): string | null {
   switch (blocker?.source) {
     case "deploy-verify":
-      return "dp-hil";
+      return "dp-assess";
     case "driver-green":
     case "driver-refactor":
     case "spec-defect":
     case "auth-expired":
     case "verify.failed": // a build-cycle GREEN-verify failure (deploy's own verify uses "deploy-verify")
-      return "b-hil";
+      return "b-review";
   }
-  // activeNode distinguishes deploy (verify-assess → dp-hil) from promote (SCM failure → dp-promote-hil).
+  // A failed deterministic CLI effect (`cli:<bin>`): an SCM / git / gh command is the PROMOTE lane's
+  // work (prepare-pr, wait-ci, merge, and the post-merge wrap-up), so it lights the promote entry. Without
+  // this, a raise from the post-merge `done` wrap-up (source `cli:git`, whose trailing events leave the
+  // active node at `plan`) mapped to NO step, so a "raised to you" row highlighted nothing.
+  const cliBin = blocker?.source?.startsWith("cli:") ? blocker.source.slice(4) : null;
+  if (cliBin && /^(git|gh|lakebase-scm-.+)$/.test(cliBin)) return "dp-pr";
+  // activeNode distinguishes deploy (verify-assess) from promote (SCM failure → the prepare-pr entry).
   switch (topology.activeNode) {
     case "design":
-      return "d-hil";
+      return "d-nav";
     case "build":
-      return "b-hil";
+      return "b-review";
     case "deploy":
-      return "dp-hil";
+      return "dp-assess";
     case "promote":
-      return "dp-promote-hil";
+      return "dp-pr";
   }
   switch (topology.laneCurrent?.lane) {
     case "design":
-      return "d-hil";
+      return "d-nav";
     case "build":
-      return "b-hil";
+      return "b-review";
     case "deploy":
-      return "dp-promote-hil";
+      return "dp-pr";
     default:
       return null;
   }
@@ -270,13 +286,32 @@ function deriveTopology(
     }
   }
   let activeNode: string | null = null;
+  // Parked at an OPEN escalation? (the last in-scope event is `escalation.raised` – blockersFromLog's
+  // "any later activity = resolved" rule). A raise-to-HIL arises AFTER its phase already logged its
+  // `phase.end` (e.g. deploy-verify fails once deploy closed), so the loop below would break at that
+  // phase.end with activeNode=null and every view (the phase strip, the lifecycle spine, the lane
+  // panels) would read the phase as merely PASSED (green) instead of the escalation locus (red). When
+  // parked, surface the node of the phase the escalation arose in, so they flash it.
+  let lastScoped: AgentLogEvent | null = null;
+  for (let i = slice.length - 1; i >= 0; i--) {
+    if (feature === null || featureAt[i] === feature) {
+      lastScoped = slice[i];
+      break;
+    }
+  }
+  const parkedAtEscalation = lastScoped?.event === "escalation.raised";
   for (let i = slice.length - 1; !featureDone && i >= 0; i--) {
     if (feature !== null && featureAt[i] !== feature) continue; // out of scope
     const e = slice[i];
+    if (e.event === "escalation.raised") continue; // the raise itself carries no phase; see parkedAtEscalation
     const md = (e.metadata || {}) as Record<string, unknown>;
     const phase = typeof md.phase === "string" ? md.phase : null;
     if (e.event === "phase.end") {
-      if (phase !== null) break; // this phase closed and nothing reopened after it
+      if (phase !== null) {
+        // A closed phase immediately under an open escalation = the run is PARKED in that phase.
+        if (parkedAtEscalation) activeNode = nodeForPhase(phase);
+        break; // this phase closed and (absent a park) nothing reopened after it
+      }
       continue; // no phase to reason about; keep looking back
     }
     const node = nodeForPhase(phase);
@@ -470,18 +505,23 @@ export function fold(
           // after the run moved on. The event log is the authority on whether an escalation is still
           // outstanding (blockersFromLog's "any later activity = resolved" rule), so gate next.json's
           // blockers on the log agreeing one is still open; once the run advances past it, drop them.
-          blockersFromLog(slice).length === 0
-          ? []
-          : (next?.state?.blockers ?? []).map((b) => ({
-              source: b.source,
-              reason: b.reason,
-              story: b.story ?? null,
-              resolver_hint: b.resolver_hint ?? null,
-            }))
+          //
+          // The log is also the authority on EXISTENCE: a parallel-sprint LANE fold has NO `next` wired
+          // in (next.json isn't loaded for a mirror), so when the log shows an open escalation but
+          // `next` carries none, FALL BACK to the log's own blocker – else a lane that raised to HIL
+          // (e.g. a deploy-verify failure) would read as its last gate instead of the escalation.
+          (() => {
+            const log = blockersFromLog(slice);
+            if (log.length === 0) return [];
+            const nx = next?.state?.blockers ?? [];
+            return nx.length > 0
+              ? nx.map((b) => ({ source: b.source, reason: b.reason, story: b.story ?? null, resolver_hint: b.resolver_hint ?? null }))
+              : log.map((b) => ({ ...b, resolver_hint: null }));
+          })()
         : blockersFromLog(slice).map((b) => ({ ...b, resolver_hint: null }));
 
   const blockers: Blocker[] = rawBlockers.map((b) => {
-    const resolverRole = handbackRoleFor(b.story ?? null) ?? resolverFor(b.source);
+    const resolverRole = handbackRoleFor(b.story ?? null) ?? resolverFromRemedy(b.reason) ?? resolverFor(b.source);
     if (resolverRole) {
       const a = agents.find((x) => x.role === resolverRole);
       if (a && a.status === "idle") a.status = "issue";

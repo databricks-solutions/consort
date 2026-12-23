@@ -175,6 +175,72 @@ describe("replay — readFileContent guards", () => {
 });
 
 // ---------------------------------------------------------------------------
+// Volatile (lane-mirror) file fallback: a parallel/sprint LANE records turns via a normal drive,
+// which writes NO per-turn `files/` snapshot, so `file()` falls back to the lane's HEAD-at-sync
+// `recorded-artifacts/` mirror. Gated on `volatile` so a FINISHED corpus is untouched.
+
+describe("replay – file() falls back to recorded-artifacts for a volatile lane mirror", () => {
+  const mk = () => {
+    const dir = mkdtempSync(join(tmpdir(), "replay-lane-"));
+    mkdirSync(join(dir, "turns", "0004-dba"), { recursive: true });
+    writeFileSync(
+      join(dir, "turns", "index.json"),
+      JSON.stringify({ turns: [{ ordinal: 4, dir: "0004-dba", step: "design", label: "dba", kind: "invoke-role", role: "dba" }] }),
+    );
+    clearCorpusCache();
+    return dir;
+  };
+  const REL = ".consort/features/F4-outbound-pick/db-design.json";
+  const HEAD = '{"tables":[{"name":"picks"}]}\n';
+
+  it("a VOLATILE mirror with NO per-turn snapshot reads the file from recorded-artifacts/ (HEAD)", () => {
+    const dir = mk();
+    // The lane mirrors the whole `.consort` tree (minus the prefix) under recorded-artifacts/.
+    mkdirSync(join(dir, "recorded-artifacts", "features", "F4-outbound-pick"), { recursive: true });
+    writeFileSync(join(dir, "recorded-artifacts", "features", "F4-outbound-pick", "db-design.json"), HEAD);
+
+    const r = new ReplaySource(dir, /* volatile */ true).file(4, REL);
+    expect(r.content).toBe(HEAD); // was "(not captured in this turn's snapshot)" before the fallback
+    expect(r.reason).toBeNull();
+    expect(r.kind).toBe("artifact");
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("a NON-volatile (finished) corpus does NOT fall back – byte-for-byte the old behavior", () => {
+    const dir = mk();
+    mkdirSync(join(dir, "recorded-artifacts", "features", "F4-outbound-pick"), { recursive: true });
+    writeFileSync(join(dir, "recorded-artifacts", "features", "F4-outbound-pick", "db-design.json"), HEAD);
+
+    const r = new ReplaySource(dir, /* volatile */ false).file(4, REL);
+    expect(r.content).toBeNull();
+    expect(r.reason).toBe("(not captured in this turn's snapshot)");
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("a real per-turn snapshot WINS over the recorded-artifacts fallback (point-in-time beats HEAD)", () => {
+    const dir = mk();
+    const SNAP = '{"tables":[{"name":"picks-as-of-turn-4"}]}\n';
+    // Both present: the frozen per-turn snapshot AND a (newer) HEAD copy in recorded-artifacts.
+    mkdirSync(join(dir, "turns", "0004-dba", "files", ".consort", "features", "F4-outbound-pick"), { recursive: true });
+    writeFileSync(join(dir, "turns", "0004-dba", "files", REL), SNAP);
+    mkdirSync(join(dir, "recorded-artifacts", "features", "F4-outbound-pick"), { recursive: true });
+    writeFileSync(join(dir, "recorded-artifacts", "features", "F4-outbound-pick", "db-design.json"), HEAD);
+
+    const r = new ReplaySource(dir, /* volatile */ true).file(4, REL);
+    expect(r.content).toBe(SNAP); // the snapshot is the historically-accurate read, kept
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("containment still holds on the fallback: a traversal rel cannot escape recorded-artifacts/", () => {
+    const dir = mk();
+    const r = new ReplaySource(dir, /* volatile */ true).file(4, ".consort/" + "../".repeat(20) + "etc/passwd");
+    expect(r.content).toBeNull();
+    expect(r.reason).toBe("(not captured in this turn's snapshot)");
+    rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Unavailability — the loud-degradation path, testable without a real corpus.
 
 describe("replay — unavailability names the missing piece", () => {

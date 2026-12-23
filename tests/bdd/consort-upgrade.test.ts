@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { quiesceGate, pinBoth, rollbackPins, refreshSurface } from "../../consort/lakebase/upgrade";
+import { readDrivePidFile } from "../../bin/consort/upgrade.cli";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -37,6 +38,24 @@ describe("quiesceGate – only upgrade at a clean stop, never under a running dr
     const r = quiesceGate({ pidAlive: null, atStop: true });
     expect(r.safe).toBe(true);
     expect(r.reason).toMatch(/unverified/i);
+  });
+
+  // F-F: dormancy is read from the drive's OWN pid-file, so a build-complete / promote-pending
+  // snapshot (not awaiting_human, not done) upgrades without --pid. An ABSENT drive.pid => null,
+  // which the CLI maps to pidAlive:false (dormant) => quiesceGate(false, atStop:false) => SAFE.
+  it("F-F: readDrivePidFile returns null when no drive.pid (dormant → maps to pidAlive:false → SAFE)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "upg-pid-"));
+    try {
+      expect(readDrivePidFile(dir)).toBeNull(); // absent file
+      writeFileSync(join(dir, "drive.pid"), "not-a-number\n");
+      expect(readDrivePidFile(dir)).toBeNull(); // garbage
+      writeFileSync(join(dir, "drive.pid"), "12345\n");
+      expect(readDrivePidFile(dir)).toBe(12345); // a real pid (then probed by alive())
+      // the dormant guarantee the CLI composes to: no live drive + not-at-stop => still safe.
+      expect(quiesceGate({ pidAlive: false, atStop: false }).safe).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

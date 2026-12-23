@@ -51,10 +51,12 @@ export type DrilldownTarget =
  * `/api/turn/<ord>` with an optional mode and file. Built through URLSearchParams so `mode` is
  * simply omitted when null rather than sent as the string "null". Exported for tests + reuse.
  */
-export function turnUrl(ord: number, mode: "live" | "replay" | null, file?: string): string {
+export function turnUrl(ord: number, mode: "live" | "replay" | null, file?: string, lane?: string): string {
   const q = new URLSearchParams();
   if (mode !== null) q.set("mode", mode);
   if (file !== undefined) q.set("file", file);
+  // `lane` scopes the read to a parallel feature lane's mirrored corpus (see the /api/turn route).
+  if (lane !== undefined) q.set("lane", lane);
   return q.size > 0 ? `/api/turn/${ord}?${q}` : `/api/turn/${ord}`;
 }
 
@@ -65,18 +67,20 @@ export function artifactUrl(path: string, mode: "live" | "replay" | null): strin
   return `/api/artifact?${q}`;
 }
 
-/** `/api/step-outputs` list URL for a node, scoped to a feature, with an optional mode. */
-function stepListUrl(node: string, feature: string | null, mode: "live" | "replay" | null): string {
+/** `/api/step-outputs` list URL for a node, scoped to a feature, with an optional mode + lane. */
+function stepListUrl(node: string, feature: string | null, mode: "live" | "replay" | null, lane?: string): string {
   const q = new URLSearchParams({ node });
   if (feature) q.set("feature", feature);
   if (mode !== null) q.set("mode", mode);
+  if (lane !== undefined) q.set("lane", lane); // read a parallel lane's corpus (see the route)
   return `/api/step-outputs?${q}`;
 }
 
-/** `/api/step-outputs` content URL for one asset path, with an optional mode. */
-function stepContentUrl(path: string, mode: "live" | "replay" | null): string {
+/** `/api/step-outputs` content URL for one asset path, with an optional mode + lane. */
+function stepContentUrl(path: string, mode: "live" | "replay" | null, lane?: string): string {
   const q = new URLSearchParams({ path });
   if (mode !== null) q.set("mode", mode);
+  if (lane !== undefined) q.set("lane", lane);
   return `/api/step-outputs?${q}`;
 }
 
@@ -92,9 +96,13 @@ export function DrilldownPanel({
   onStepTurn,
   hasPrevTurn = false,
   hasNextTurn = false,
+  lane,
 }: {
   target: DrilldownTarget;
   mode: "live" | "replay" | null;
+  // When set, a turn target reads from this parallel feature lane's mirrored corpus (`?lane=`), so a
+  // feature track's agents open THEIR OWN turns rather than the main project's.
+  lane?: string;
   // The board's CURRENT feature (the FeatureSwitcher pin, or the playhead's feature). Passed live
   // rather than baked into a step target, so switching the pin re-scopes an open step drill-down.
   // Only step targets read it.
@@ -117,6 +125,7 @@ export function DrilldownPanel({
         <TurnBody
           ord={target.ord}
           mode={mode}
+          lane={lane}
           reveal={reveal}
           onClose={onClose}
           nav={onStepTurn ? <TurnNav onStep={onStepTurn} hasPrev={hasPrevTurn} hasNext={hasNextTurn} /> : undefined}
@@ -127,7 +136,7 @@ export function DrilldownPanel({
     case "artifact":
       return <ArtifactBody path={target.path} mode={mode} onClose={onClose} />;
     case "step":
-      return <StepBody node={target.node} feature={feature} mode={mode} onClose={onClose} />;
+      return <StepBody node={target.node} feature={feature} mode={mode} lane={lane} onClose={onClose} />;
   }
 }
 
@@ -623,7 +632,7 @@ function PromptOnlyBody({ accent, title, role, prompt, note, onClose }: { accent
   );
 }
 
-function TurnBody({ ord, mode, reveal = "full", onClose, nav }: { ord: number; mode: "live" | "replay" | null; reveal?: DrilldownReveal; onClose: () => void; nav?: React.ReactNode }) {
+function TurnBody({ ord, mode, lane, reveal = "full", onClose, nav }: { ord: number; mode: "live" | "replay" | null; lane?: string; reveal?: DrilldownReveal; onClose: () => void; nav?: React.ReactNode }) {
   const [turn, setTurn] = useState<TurnPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("correspondence");
@@ -642,7 +651,7 @@ function TurnBody({ ord, mode, reveal = "full", onClose, nav }: { ord: number; m
     setFile(null);
     (async () => {
       try {
-        const r = await fetch(turnUrl(ord, mode), { cache: "no-store" });
+        const r = await fetch(turnUrl(ord, mode, undefined, lane), { cache: "no-store" });
         const body = await r.json();
         if (!live) return;
         if (!r.ok) {
@@ -662,7 +671,7 @@ function TurnBody({ ord, mode, reveal = "full", onClose, nav }: { ord: number; m
     return () => {
       live = false;
     };
-  }, [ord, mode, reveal]);
+  }, [ord, mode, reveal, lane]);
 
   // Selected file's content — separate effect so switching files doesn't refetch the turn.
   useEffect(() => {
@@ -674,7 +683,7 @@ function TurnBody({ ord, mode, reveal = "full", onClose, nav }: { ord: number; m
     setFile(null);
     (async () => {
       try {
-        const r = await fetch(turnUrl(ord, mode, selected), { cache: "no-store" });
+        const r = await fetch(turnUrl(ord, mode, selected, lane), { cache: "no-store" });
         const body = await r.json();
         if (live) setFile(r.ok ? (body as FilePayload) : { path: selected, kind: "artifact", content: null, reason: body.error ?? `HTTP ${r.status}` });
       } catch (e) {
@@ -684,7 +693,7 @@ function TurnBody({ ord, mode, reveal = "full", onClose, nav }: { ord: number; m
     return () => {
       live = false;
     };
-  }, [ord, mode, selected]);
+  }, [ord, mode, selected, lane]);
 
   const roleColor = turn?.role ? colorForRole(turn.role) : "var(--border-strong)";
 
@@ -1012,7 +1021,7 @@ function ArtifactBody({ path, mode, onClose }: { path: string; mode: "live" | "r
 
 // --- step body (a lifecycle step's recorded deliverables) --------------------------------------
 
-function StepBody({ node, feature, mode, onClose }: { node: string; feature: string | null; mode: "live" | "replay" | null; onClose: () => void }) {
+function StepBody({ node, feature, mode, lane, onClose }: { node: string; feature: string | null; mode: "live" | "replay" | null; lane?: string; onClose: () => void }) {
   const [outputs, setOutputs] = useState<StepOutputs | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -1030,7 +1039,7 @@ function StepBody({ node, feature, mode, onClose }: { node: string; feature: str
     setFile(null);
     (async () => {
       try {
-        const r = await fetch(stepListUrl(node, feature, mode), { cache: "no-store" });
+        const r = await fetch(stepListUrl(node, feature, mode, lane), { cache: "no-store" });
         const body = await r.json();
         if (!live) return;
         if (!r.ok) {
@@ -1045,7 +1054,7 @@ function StepBody({ node, feature, mode, onClose }: { node: string; feature: str
     return () => {
       live = false;
     };
-  }, [node, feature, mode]);
+  }, [node, feature, mode, lane]);
 
   useEffect(() => {
     if (selected === null) {
@@ -1056,7 +1065,7 @@ function StepBody({ node, feature, mode, onClose }: { node: string; feature: str
     setFile(null);
     (async () => {
       try {
-        const r = await fetch(stepContentUrl(selected, mode), { cache: "no-store" });
+        const r = await fetch(stepContentUrl(selected, mode, lane), { cache: "no-store" });
         const body = await r.json();
         if (live) setFile(r.ok ? (body as ArtifactContent) : { path: selected, kind: "artifact", content: null, reason: body.error ?? `HTTP ${r.status}` });
       } catch (e) {
@@ -1070,7 +1079,7 @@ function StepBody({ node, feature, mode, onClose }: { node: string; feature: str
     // already resets `selected` to null (which re-runs this and clears the file), but naming them
     // here makes the re-scope correctness self-evident instead of an implicit cross-effect ordering,
     // and matches TurnBody's content effect (which keys on its `ord`).
-  }, [selected, node, feature, mode]);
+  }, [selected, node, feature, mode, lane]);
 
   const assets: StepOutputAsset[] = outputs?.assets ?? [];
 

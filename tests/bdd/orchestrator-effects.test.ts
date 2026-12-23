@@ -591,7 +591,8 @@ describe("commandsForAction: P8b loop granularity (hybrid-a layer-batched build)
 describe("commandsForAction: state transitions -> kit CLIs", () => {
   it("dispatch / surface / approve-gate / complete route to consort-pipeline", () => {
     expect(commandsForAction({ kind: "dispatch", story: "S1" }, cfg())).toEqual([
-      { kind: "cli", bin: "consort-pipeline", args: ["dispatch", "--feature", "F1", "--tdd-dir", "/p/.tdd"] },
+      // The dispatch names the story nextTransition chose, never the approval-ordered queue head.
+      { kind: "cli", bin: "consort-pipeline", args: ["dispatch", "--story", "S1", "--feature", "F1", "--tdd-dir", "/p/.tdd"] },
     ]);
     expect(commandsForAction({ kind: "surface-gate", story: "S1" }, cfg())[0]).toMatchObject({
       bin: "consort-pipeline",
@@ -1110,7 +1111,7 @@ describe("commandsForAction: promote phase (PR review + merge to parent)", () =>
     expect(commandsForAction({ kind: "deploy-complete" }, cfg())).toEqual([{ kind: "set-phase", phase: "promote" }]);
   });
 
-  it("prepare-pr / wait-ci / merge invoke the SCM-workflow CLIs against --project-dir", () => {
+  it("prepare-pr / wait-ci (via the CI gate) / merge invoke the SCM-workflow CLIs against --project-dir", () => {
     // --force: at promote the tree is dirty with the PRODUCED .consort corpus the
     // build never commits (code-only commits; corpus is recorder-captured run-state).
     // Promote CI reads only code, so prepare-pr must push past the corpus dirty-tree.
@@ -1118,10 +1119,13 @@ describe("commandsForAction: promote phase (PR review + merge to parent)", () =>
       // The shipped-migration-immutability backstop runs first: a branch with
       // mutated shipped migrations never reaches the PR (fail-closed at promote).
       { kind: "cli", bin: "consort-migration-history-clean", args: ["--project-dir", "/p"] },
+      // The durable ledger (the LAST story's acceptance, recorded after its accept commit) is
+      // committed onto the feature branch before the push, so the merged ledger shows it done.
+      { kind: "cli", bin: "consort-pipeline", args: ["commit-ledger", "--project-dir", "/p", "--feature", "F1", "--tdd-dir", "/p/.tdd"] },
       { kind: "cli", bin: "lakebase-scm-prepare-pr", args: ["--project-dir", "/p", "--force"] },
     ]);
     expect(commandsForAction({ kind: "wait-ci" }, cfg())).toEqual([
-      { kind: "cli", bin: "lakebase-scm-wait-ci", args: ["--project-dir", "/p"] },
+      { kind: "cli", bin: "consort-ci-gate", args: ["wait", "--project-dir", "/p", "--feature", "F1", "--tdd-dir", "/p/.tdd"] },
     ]);
     // The merge waits for the downstream migrate so staging gets code + schema,
     // but a slow/absent migrate run is non-fatal (the merge already landed) so
@@ -1376,6 +1380,20 @@ describe("commandsForAction: assess directive scans fitness/migration tests for 
       cfg(),
     )[0] as { task: string }).task;
     expect(t).toMatch(/Scan COMPREHENSIVELY/);
+  });
+
+  it("the assess directive offers the design-artifact SPEC-DEFECT outcome with its owning role (not only fix-or-escalate)", () => {
+    // Action Tracker F1/S3: the Navigator diagnosed "the architecture declares inherited tables with no migration"
+    // and, offered only --fix or no-directive, recorded no directive, so the sprint halted at the HIL instead of
+    // reopening the story from the architect-reviewer.
+    const t = (commandsForAction(
+      { kind: "invoke-role", role: "navigator", story: "S9-plain", buildMode: "assess", ac: "AC1" },
+      cfg(),
+    )[0] as { task: string }).task;
+    expect(t).toMatch(/--spec-defect --from <role>/);
+    expect(t).toMatch(/architect-reviewer for architecture decisions/);
+    expect(t).toMatch(/dba for the schema/);
+    expect(t).toMatch(/ONLY when the fix needs a human/);
   });
 
   it("the assess directive invokes consort-cycle via ./scripts/lk (bare `consort-cycle` is NOT on the scaffolded PATH)", () => {
@@ -1639,5 +1657,24 @@ describe("routed-reason contract: each defect/rework routing echoes its reason i
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("propose: the declared intake feature ids carry into the proposal", () => {
+  // Action Tracker: answers.md declared F3-status / F4-edit, but the propose turn read only product-overview.md +
+  // nfrs.md (the PO's roadmap carries no ids), so it invented F3-action-status / F4-edit-action.
+  it("the propose task tells the Spec Author to reuse ids declared in intake/answers.md", () => {
+    const t = (commandsForAction({ kind: "invoke-role", role: "spec-author", mode: "propose" } as never, cfg())[0] as { task: string }).task;
+    expect(t).toMatch(/intake\/answers\.md declares feature ids/);
+    expect(t).toMatch(/use exactly those ids/);
+  });
+
+  it("the propose manifest declares intake/answers.md as an OPTIONAL input", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { fileURLToPath } = await import("node:url");
+    const m = JSON.parse(readFileSync(fileURLToPath(new URL("../../consort/orchestrator/steps/manifests/spec-author-propose.json", import.meta.url)), "utf8")) as {
+      inputs: Array<{ id: string; source: string; optional?: boolean }>;
+    };
+    expect(m.inputs.find((i) => i.id === "answers")).toMatchObject({ source: "feature:intake/answers.md", optional: true });
   });
 });

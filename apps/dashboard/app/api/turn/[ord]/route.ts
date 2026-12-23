@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveSource } from "@/lib/sources";
 import { classify } from "@/lib/sources/replay";
+import { laneTurnSource } from "@/lib/parallel";
 import type { SourceMode } from "@/lib/source";
 
 export const dynamic = "force-dynamic";
@@ -34,7 +35,12 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ ord: string
     const modeParam = req.nextUrl.searchParams.get("mode");
     const requested: SourceMode | undefined =
       modeParam === "live" || modeParam === "replay" ? modeParam : undefined;
-    const { source } = resolveSource(requested);
+    // `?lane=<featureId>` reads the turn from that parallel lane's MIRRORED corpus
+    // (`.consort/lanes/<slug>`) instead of the main project, so a feature track's expanded agents open
+    // THEIR OWN turns. The path comes from the trusted manifest (never the query), so `lane` cannot
+    // traverse the filesystem; an unknown lane id simply falls through to the main source.
+    const laneId = req.nextUrl.searchParams.get("lane");
+    const source = laneTurnSource(laneId, resolveSource(requested).source);
 
     // Turns come from a recorded `turns/` corpus, which the `transcripts` capability encodes.
     // Replay always has one; a LIVE board has one only when a companion record dir is configured

@@ -1,5 +1,5 @@
 import { afterEach, describe, it, expect } from "vitest";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
@@ -14,6 +14,7 @@ import {
   sftddDir,
   mergeFeatureStatus,
   drivePidStartMatches,
+  readLaneManifest,
 } from "./consort";
 import type { AgentLogEvent, FeatureStatus } from "./types";
 
@@ -313,6 +314,57 @@ describe("consortDir — artifact-root resolution (v0.3.7 .sftdd → .consort re
   it("sftddDir alias resolves identically", () => {
     projectWith([".consort"]);
     expect(sftddDir()).toBe(consortDir());
+  });
+});
+
+describe("readLaneManifest – the parallel-swimlane signal (.consort/parallel/lanes.json)", () => {
+  const saved = process.env.CONSORT_PROJECT_DIR;
+  const made: string[] = [];
+  afterEach(() => {
+    if (saved === undefined) delete process.env.CONSORT_PROJECT_DIR;
+    else process.env.CONSORT_PROJECT_DIR = saved;
+    for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+  function projectWith(lanesJson?: unknown): string {
+    const proj = mkdtempSync(join(tmpdir(), "lane-manifest-"));
+    made.push(proj);
+    mkdirSync(join(proj, ".consort"));
+    if (lanesJson !== undefined) {
+      mkdirSync(join(proj, ".consort", "parallel"));
+      writeFileSync(join(proj, ".consort", "parallel", "lanes.json"), JSON.stringify(lanesJson));
+    }
+    process.env.CONSORT_PROJECT_DIR = proj;
+    return proj;
+  }
+
+  it("returns null when there is no manifest (normal single drive)", () => {
+    projectWith();
+    expect(readLaneManifest()).toBeNull();
+  });
+  it("returns null when the manifest has no lanes", () => {
+    projectWith({ startedAt: "x", phase: "build", cap: 2, lanes: [] });
+    expect(readLaneManifest()).toBeNull();
+  });
+  it("reads the lanes for the swimlane view when a parallel run is active", () => {
+    projectWith({
+      startedAt: "2026-12-15T00:00:00.000Z",
+      phase: "build",
+      cap: 3,
+      lanes: [
+        { featureId: "F2-stock-adjustment", status: "running", recordDir: "/p/.consort/lanes/f2" },
+        { featureId: "F3-inbound-receipt", status: "ok", recordDir: "/p/.consort/lanes/f3" },
+      ],
+    });
+    const m = readLaneManifest();
+    expect(m?.phase).toBe("build");
+    expect(m?.cap).toBe(3);
+    expect(m?.lanes.map((l) => l.status)).toEqual(["running", "ok"]);
+  });
+  it("is best-effort – a corrupt manifest reads as null, never throws", () => {
+    const proj = projectWith();
+    mkdirSync(join(proj, ".consort", "parallel"));
+    writeFileSync(join(proj, ".consort", "parallel", "lanes.json"), "{ not json");
+    expect(readLaneManifest()).toBeNull();
   });
 });
 

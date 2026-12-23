@@ -135,6 +135,19 @@ describe("revise: architecture-gate staling + non-hollow re-run + bounded", () =
     expect(diskArtifactProbe(tdd, F).architectProjectable("S1")).toBe(false);
   });
 
+  it("after a reflect-architecture-defect revise the story is NOT projectable (forces the architect)", () => {
+    // Action Tracker F5/S2: the reflection gate sent AC3 (client-visible, layered API) back to the architect
+    // four times; each lap re-PROJECTED the same notes (no architect turn), so nothing healed and the cap
+    // raised to the HIL.
+    establishCanon();
+    writeFeatureArch();
+    writeAc("S1", "AC1");
+    expect(diskArtifactProbe(tdd, F).architectProjectable("S1")).toBe(true);
+    writeSmellsLog(tdd, [{ smell: "reflect-architecture-defect", cycle_ids: [], story_id: "S1", detail: "AC1 layered API" }]);
+    markSmellResolved(tdd, "reflect-architecture-defect", { story_id: "S1", kind: "revised" });
+    expect(diskArtifactProbe(tdd, F).architectProjectable("S1")).toBe(false);
+  });
+
   it("applyReviseSelfHeal(architecture) clears notes, marks revised, and is bounded to one", () => {
     // Minimal pipeline carrying the story (reviseStory requires it).
     const pipeline: StoryPipeline = {

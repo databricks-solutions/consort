@@ -38,6 +38,7 @@ import { resolveArtifactInputs } from "../../consort/gates/gate-conformance-guar
 import { markTestItemGreen } from "../test-list/test-list.js";
 import { listExperiments } from "../../consort/experiment/experiment.js";
 import { ensureDeployedAndVerify, type VerifyTiming } from "../deploy/deploy.js";
+import { featureTestFiles } from "../deploy/feature-test-scope.js";
 import { writeEscalation, type Escalation } from "../../consort/gates/escalation.js";
 import { readSmellsLog, markSmellResolved, isBuildRefactorRoutableSmell, hasOpenBuildRefactorRoutableSmell, writeSmellsLog, hasOpenSmell } from "../smells/smells.js";
 import { checkUxClean, summarizeUxViolations, readAppIconFromGuide, readDesignContract, installBrandAsset, applyBrandIconReference } from "../architecture/design-adherence.js";
@@ -122,10 +123,15 @@ import type { AcLayer } from "../../consort/experiment/experiment.js";
 // the build lane's public surface still carries the error its commit path throws.
 export { ProtectedBranchCommitError };
 
-export async function commitExperimentCode(projectDir: string, message: string): Promise<boolean> {
+export async function commitExperimentCode(
+  projectDir: string,
+  message: string,
+  opts?: { featureCorpus?: string },
+): Promise<boolean> {
   // Never commit build output onto a shared tier (FEIP-8023). Checked before
   // staging anything so a wrong-branch commit fails loud instead of polluting it.
   await assertCommitTargetNotProtected(projectDir);
+  const featureCorpus = opts?.featureCorpus;
   return commitAllIfChanged({
     cwd: projectDir,
     message,
@@ -137,8 +143,17 @@ export async function commitExperimentCode(projectDir: string, message: string):
     // truth, so a root rename never leaves a stale literal here.
     exclude: [...ALL_ARTIFACT_ROOTS, ".lakebase", ".claude/agent-memory"],
     // ...but DO commit the design + architecture artifacts under whichever root
-    // this project uses (the design lane's durable output belongs on the branch).
-    include: ALL_ARTIFACT_ROOTS.flatMap((r) => [`${r}/design`, `${r}/architecture`]),
+    // this project uses (the design lane's durable output belongs on the branch),
+    // and, when a featureCorpus is named (the design-complete commit passes it),
+    // THIS feature's per-feature design corpus (feature-spec, architecture,
+    // db-design, test-list, stories/**, pipeline.json) so a `--only design` drive
+    // leaves the feature branch with its corpus COMMITTED instead of stranded
+    // untracked. Scoped to the one feature so build-cycle commits (no featureCorpus)
+    // stay code-only (this function is otherwise deliberately corpus-excluding).
+    include: [
+      ...ALL_ARTIFACT_ROOTS.flatMap((r) => [`${r}/design`, `${r}/architecture`]),
+      ...(featureCorpus ? ALL_ARTIFACT_ROOTS.map((r) => `${r}/features/${featureCorpus}`) : []),
+    ],
     // Allow-list NEW untracked files to the project's source/test/migration roots
     // (tracked edits anywhere are still staged). A design-lane agent that writes a
     // mis-quoted junk file to the repo root must not get it committed onto the
@@ -168,14 +183,30 @@ export async function commitExperimentCode(projectDir: string, message: string):
  */
 export async function commitDriveStateForAccept(projectDir: string, message: string): Promise<boolean> {
   await assertCommitTargetNotProtected(projectDir);
-  // untrackedAllow:[] => stage every TRACKED change (git add -u), which — after commitExperimentCode
-  // has already committed the code — is exactly the still-dirty TRACKED drive-state under the
-  // artifact root (workflow-state.json, smells.json, features/<F>/pipeline.json, ...). It does NOT
-  // force-add ignored paths (git add -u only touches tracked files; the untracked candidates come
-  // from `git ls-files --others --exclude-standard`, which excludes the .gitignore'd transient), so
-  // next.json / cycles/ / the root pipeline.json never ride along. (An `include:` of the artifact
-  // root would `git add -f` and drag those ignored files in — the opposite of what we want.)
+  // An empty untrackedAllow is commitAllIfChanged's `git add -A` mode: it stages every change, TRACKED
+  // and NEW-but-not-ignored alike (so a new story's non-ignored artifacts ride along to the feature
+  // branch). It does NOT force-add ignored paths, so next.json / cycles/ / the root pipeline.json stay
+  // out. (An `include:` of the artifact root would `git add -f` and drag those ignored files in.)
   return commitAllIfChanged({ cwd: projectDir, message, untrackedAllow: [] });
+}
+
+/**
+ * Commit ONLY the already-TRACKED drive state (`git add -u`): the durable ledger
+ * (`features/<F>/pipeline.json`, workflow-state, smells, ...) that changes after a story's accept
+ * commit, chiefly the LAST story's acceptance. Untracked run-state (deploy evidence, gate records the
+ * branch never tracked) stays out. Used before the PR so the merged ledger shows every story done.
+ * No-op when nothing tracked changed; never commits onto a protected tier.
+ */
+export async function commitTrackedDriveState(projectDir: string, message: string): Promise<boolean> {
+  await assertCommitTargetNotProtected(projectDir);
+  execFileSync("git", ["add", "-u"], { cwd: projectDir, stdio: "ignore" });
+  try {
+    execFileSync("git", ["diff", "--cached", "--quiet"], { cwd: projectDir, stdio: "ignore" });
+    return false;
+  } catch {
+    execFileSync("git", ["commit", "-q", "-m", message], { cwd: projectDir, stdio: "ignore" });
+    return true;
+  }
 }
 
 async function commitCycleWork(consortDir: string, message: string): Promise<void> {
@@ -817,7 +848,18 @@ export async function greenOpenCycle(
   // 2) — the A/B lever + a safety valve if a story ever needs sibling-AC regressions caught per cycle.
   const acScope = (process.env.LAKEBASE_CONSORT_CYCLE_VERIFY_SCOPE ?? "ac").trim() !== "story";
   const acIds = acScope ? acTestIdsFor(consortDir, featureId, story, open.ac_id) : [];
-  const scopedIds = acIds.length > 0 ? acIds : storyTestIdsFor(consortDir, featureId, story);
+  // The verify must cover EVERY test this cycle is about to stamp green. A story-loop BATCH cycle is
+  // anchored on one AC but greens the whole story's RED batch (Action Tracker r2 F1/S1: cycle-001 on AC1
+  // covered T1-T36); scoping the verify to the anchor AC's tests ran only AC1's, so T17 (another AC's
+  // pytest-bdd scenario with no matching step) was stamped green unverified and first failed at the story
+  // deploy. Union the cycle's covered ids into the scope.
+  const covered = coveredTestIds(open);
+  // A cycle that TOUCHED a migration changes the schema every AC of the story stands on, so it re-runs the
+  // WHOLE story's tests, not only the anchor AC's: the Action Tracker F2/S1 AC1 cycle added an unplanned
+  // seed migration that broke AC2's already-green migration fitness test (T38), and with a no-refactor
+  // review nothing re-ran T38 before the story deploy. Caught here, the cycle's own assess routes it.
+  const baseIds = touchedMigrations || acIds.length === 0 ? storyTestIdsFor(consortDir, featureId, story) : acIds;
+  const scopedIds = [...new Set([...baseIds, ...covered])];
   // Per-cycle server SCOPE: a pure backend/migration story (no client/component/e2e test) runs its
   // backend pytest in-process, so the per-cycle verify skips the serving app + the client pass. The
   // unscoped REFACTOR + feature-deploy gates pass no flag => full behavior. In a SCOPED-LANE drive
@@ -925,6 +967,8 @@ export async function greenOpenCycle(
         // superseded set) — the coordinator's supersession sweep clears it once right after this AC.
         const smells = checkTestSmells({
           projectDir: dirname(consortDir),
+          // backend-test-mock is checked only in THIS feature's own tests (accepted tests elsewhere are never re-failed).
+          mockScopeFiles: featureTestFiles(dirname(consortDir)) ?? [],
           ...((process.env.CONSORT_DEFER_SUPERSESSION ?? "").trim()
             ? { excludeSmells: new Set<string>(["dropped-column-test-reference"]) }
             : {}),
@@ -1018,7 +1062,7 @@ export async function greenOpenCycle(
     // here, and a Driver-fixable smell ENRICHES the assess (as testSmellRefs below) with its exact fix.
     if (testSmellRemediation === undefined) {
       try {
-        const failSmells = checkTestSmells({ projectDir: dirname(consortDir) });
+        const failSmells = checkTestSmells({ projectDir: dirname(consortDir), mockScopeFiles: featureTestFiles(dirname(consortDir)) ?? [] });
         if (!failSmells.clean && failSmells.remediation) {
           testSmellRemediation = failSmells.remediation;
           authorLayerTestSmell = failSmells.violations.some((v) => AUTHOR_LAYER_TEST_SMELLS.has(v.smell));

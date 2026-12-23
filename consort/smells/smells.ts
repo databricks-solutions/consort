@@ -840,6 +840,9 @@ export interface SmellsLog {
        *  later re-design actually changed the list (progress -> keep going) or
        *  produced no change (stuck -> hard halt). Set only on reflect revises. */
       revised_artifact_sha?: string;
+      /** For a reflect `revised` entry: an id shared by every entry ONE co-heal lap resolved, so the
+       *  budget can judge the whole lap (e.g. "did that lap include an architecture revise?"). */
+      revise_lap?: string;
     }
   >;
 }
@@ -1085,6 +1088,27 @@ export function lastReflectReviseSmell(consortDir: string, story_id: string): st
   return reflects.length === 0 ? null : reflects[reflects.length - 1].smell;
 }
 
+/** Did the story's MOST RECENT reflect revise LAP include an architecture revise? A lap co-heals every
+ *  open reflect smell at once (resolveOpenReflectSmellsForStory), so its entries share one detected_at +
+ *  revised_artifact_sha: an architecture finding and a test-list finding raised by the SAME reflect are
+ *  both marked revised, but only the architect re-runs (the architecture gate preserves the test-list).
+ *  Judging the lap by its LAST entry alone read that co-healed test-list entry as a test-list revise, so
+ *  the unchanged-fingerprint progress check called the test-strategist "stuck" and halted to the human
+ *  before it ever had a lap against the revised architecture (Action Tracker r2 F1/S1). */
+export function lastReflectLapRevisedArchitecture(consortDir: string, story_id: string): boolean {
+  const reflects = readSmellsLog(consortDir).detected.filter(
+    (d) => d.resolution_kind === "revised" && isReflectSmell(d.smell) && d.story_id === story_id,
+  );
+  if (reflects.length === 0) return false;
+  const last = reflects[reflects.length - 1];
+  const sameLap = (d: (typeof reflects)[number]): boolean =>
+    last.revise_lap !== undefined
+      ? d.revise_lap === last.revise_lap
+      : // legacy entries (no lap id): one reflect verdict's findings share detected_at + the lap's sha
+        d.detected_at === last.detected_at && d.revised_artifact_sha === last.revised_artifact_sha;
+  return reflects.some((d) => d.smell === "reflect-architecture-defect" && sameLap(d));
+}
+
 /** Co-heal: resolve EVERY open reflect smell for a story as `revised` in one pass,
  *  so a single revise addresses the whole reflection and no sibling reflect smell
  *  immediately re-routes or halts. Returns how many were resolved. */
@@ -1101,11 +1125,14 @@ export function resolveOpenReflectSmellsForStory(
   if (!existsSync(file)) return 0;
   const log: SmellsLog = JSON.parse(readFileSync(file, "utf8"));
   let n = 0;
+  // One id per lap, shared by every entry this pass resolves (the lap is judged as a whole).
+  const lap = `${story_id}@${new Date().toISOString()}#${log.detected.length}`;
   for (const d of log.detected) {
     if (!d.resolution && isReflectSmell(d.smell) && d.story_id === story_id) {
       d.resolution = note;
       d.resolution_kind = "revised";
       if (artifactSha !== undefined) d.revised_artifact_sha = artifactSha;
+      d.revise_lap = lap;
       n++;
     }
   }
