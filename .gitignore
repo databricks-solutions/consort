@@ -43,6 +43,11 @@ tests/agent-capability/timings.jsonl
 examples/sftdd-scenarios/stockflow-live/
 examples/sftdd-scenarios/stockflow-s3-selfheal-verify/
 
+# Replay CAPTURE runs (examples/replay/captures/<run>/) are local recordings from live captures, never
+# shipped: a release must never commit one. Directories only, so the tracked helper script in
+# examples/replay/captures/ (wedge-watchdog.sh) stays tracked.
+examples/replay/captures/*/
+
 # Per-role live-run telemetry output (survives the workspace; not source)
 .role-telemetry/
 
