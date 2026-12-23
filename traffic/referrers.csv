@@ -980,3 +980,12 @@ snapshot_date,referrer,count,uniques
 "2026-12-22","lakebase-cookbook.com",1,1
 "2026-12-22","search.brave.com",1,1
 "2026-12-22","teams.public.onecdn.static.microsoft",8,7
+"2026-12-23","Bing",1,1
+"2026-12-23","DuckDuckGo",1,1
+"2026-12-23","Google",37,23
+"2026-12-23","arxiv.org",2,2
+"2026-12-23","github.com",18,13
+"2026-12-23","kevin-hartman.io",16,4
+"2026-12-23","lakebase-cookbook.com",2,2
+"2026-12-23","search.brave.com",1,1
+"2026-12-23","teams.public.onecdn.static.microsoft",7,6
