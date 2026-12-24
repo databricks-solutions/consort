@@ -14,6 +14,7 @@ import { isCliEntry } from "@databricks-solutions/lakebase-scm-utils/util";
 import { resolveConsortDir } from "../../consort/config/consort-paths.js";
 import { readProjectInstance } from "../../consort/deploy/deploy.js";
 import { executeFeatureReset, planFeatureReset, type FeatureResetPlan } from "../../consort/experiment/feature-reset.js";
+import { resetLaneEntry } from "../../consort/experiment/lane-manifest.js";
 import { stopLaneServers } from "../../consort/experiment/lane-servers.js";
 
 const HELP = `consort-reset-feature – return one feature to "not started" (a parallel sprint re-drives it)
@@ -28,8 +29,8 @@ Usage:
   --json                print the plan/result as JSON
 
 Removes the feature's kept lane worktree, its Lakebase branch subtree (feature branch, experiment branches,
-their verify children; leaf-first, with the matching git branches local + remote), and its lane mirror.
-Refuses a DELIVERED feature and refuses while a drive is running. Never touches the parent tier, other
+their verify children; leaf-first, with the matching git branches local + remote), and its lane mirror, and
+returns its lane to pending. Refuses a DELIVERED feature and refuses while a drive is running. Never touches the parent tier, other
 features, or the delivery record.
 `;
 
@@ -63,6 +64,27 @@ function gitBranches(projectDir: string): string[] {
   return [...new Set(out.split("\n").map((b) => b.trim().replace(/^origin\//, "")).filter(Boolean))];
 }
 
+/** Delete a git branch local + remote, whichever sides exist. A remote already gone server-side leaves a
+ *  stale tracking ref; that ref is dropped instead. */
+function deleteGitBranch(projectDir: string, branch: string): void {
+  const has = (ref: string): boolean => {
+    try {
+      execFileSync("git", ["show-ref", "--verify", "--quiet", ref], { cwd: projectDir });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (has(`refs/heads/${branch}`)) execFileSync("git", ["branch", "-D", branch], { cwd: projectDir, stdio: "ignore" });
+  if (has(`refs/remotes/origin/${branch}`)) {
+    try {
+      execFileSync("git", ["push", "origin", "--delete", branch], { cwd: projectDir, stdio: "ignore" });
+    } catch {
+      execFileSync("git", ["branch", "-dr", `origin/${branch}`], { cwd: projectDir, stdio: "ignore" });
+    }
+  }
+}
+
 function describe(plan: FeatureResetPlan): string {
   const lines = [`reset ${plan.featureId}:`];
   if (plan.refused) lines.push(`  REFUSED: ${plan.refused}`);
@@ -71,6 +93,7 @@ function describe(plan: FeatureResetPlan): string {
   for (const b of plan.lakebaseBranches) lines.push(`  delete ${b} (${plan.pairedBranches.includes(b) ? "Lakebase + git" : "Lakebase"})`);
   for (const b of plan.gitOnlyBranches) lines.push(`  delete git branch ${b}`);
   lines.push(plan.laneMirror ? `  remove lane mirror ${plan.laneMirror}` : "  no lane mirror");
+  if (plan.laneEntry) lines.push("  return its lane to pending (the dashboard's last-run status)");
   return `${lines.join("\n")}\n`;
 }
 
@@ -118,7 +141,9 @@ export async function main(argv: string[]): Promise<number> {
     },
     deletePaired: async (branch) => (await deletePairedBranch({ instance, branch, cwd: projectDir })).warnings,
     deleteLakebase: async (branch) => deleteBranch({ instance, branch }),
+    deleteGit: (branch) => deleteGitBranch(projectDir, branch),
     removeMirror: (path) => rmSync(path, { recursive: true, force: true }),
+    resetLaneEntry: (featureId) => resetLaneEntry(projectDir, featureId),
   });
   if (args.json) process.stdout.write(`${JSON.stringify({ plan, ...result }, null, 2)}\n`);
   else {

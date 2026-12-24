@@ -55,7 +55,7 @@ import {
   type WorkflowAction,
 } from "../../consort/orchestrator/drive/orchestrator-drive.js";
 import { readDeliveredFeatures, recordFeatureDelivered } from "../../consort/experiment/sprint-delivery.js";
-import { claimedBranchPrep, gatedStopWhen, pendingGateOf, pendingInputOf, stepResultOf } from "../../consort/orchestrator/drive/drive-decisions.js";
+import { claimedBranchPrep, gatedStopWhen, pendingGateOf, pendingInputOf, sprintClaimsInMainCheckout, stepResultOf } from "../../consort/orchestrator/drive/drive-decisions.js";
 import {
   buildDriveEffects,
   commandsForAction,
@@ -1068,6 +1068,7 @@ async function runSprintMode(args: ParsedArgs): Promise<number> {
       }
     },
     async claimFeature(featureId) {
+      if (!sprintClaimsInMainCheckout(interactive)) return; // the persistent lane claims in its own worktree
       try {
         await spawnCmd(lkShim, ["lakebase-scm-claim-feature-branch", featureId, "--project-dir", projectDir, "--json"], projectDir);
       } catch (err) {

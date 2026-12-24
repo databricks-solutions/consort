@@ -92,6 +92,30 @@ export function initLaneManifest(projectDir: string, phase: string, cap: number,
   };
 }
 
+/** The feature's manifest entry when it is past `pending` (it ran, so it carries a status, times or an
+ *  error), else undefined. */
+export function startedLaneEntry(projectDir: string, featureId: string): LaneEntry | undefined {
+  try {
+    const m = JSON.parse(readFileSync(laneManifestPath(projectDir), "utf8")) as Partial<LaneManifest>;
+    const e = (Array.isArray(m.lanes) ? m.lanes : []).find((l) => l.featureId === featureId);
+    return e && (e.status !== "pending" || e.startedAt || e.endedAt || e.error) ? e : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Return the feature's manifest entry to `pending` (drop its status, times and error; keep its record
+ *  dir), so a reset feature reads "not started" on the dashboard instead of its last run's outcome. */
+export function resetLaneEntry(projectDir: string, featureId: string): void {
+  const m = JSON.parse(readFileSync(laneManifestPath(projectDir), "utf8")) as LaneManifest;
+  m.lanes = m.lanes.map((l) =>
+    l.featureId === featureId
+      ? { featureId: l.featureId, status: "pending" as LaneStatus, recordDir: l.recordDir, ...(l.sharedCorpus ? { sharedCorpus: true } : {}) }
+      : l,
+  );
+  writeLaneManifest(projectDir, m);
+}
+
 /** A sprint entering its run clears a PREVIOUS sprint's manifest: when none of the manifest's lanes is
  *  one of this sprint's committed features, the manifest belongs to an earlier sprint (Action Tracker
  *  sprint 2: planning ran under sprint 1's F1-F4 lanes, so the board showed four finished features and

@@ -7,7 +7,8 @@
 //   - its Lakebase subtree, leaf-first: the feature branch (featureBranchName) and every branch forked from
 //     it (experiment branches, their ephemeral verify children), by the parent links Lakebase reports;
 //     a node with a git branch is deleted paired (Lakebase + local + remote git), the rest Lakebase-only;
-//   - its lane mirror (laneRecordDir).
+//   - its lane mirror (laneRecordDir);
+//   - its lane manifest entry, returned to `pending` (the dashboard reads the last run's outcome from it).
 // It refuses a DELIVERED feature (merged, recorded in a sprint's delivered.json) and refuses while a drive
 // is running. It never touches the parent tier, other features, or the delivery record.
 
@@ -15,7 +16,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { featureBranchName, sanitizeFeatureSlug } from "@databricks-solutions/lakebase-scm-utils/lakebase";
 import { findKeptLaneWorktree } from "./feature-lane.js";
-import { laneRecordDir } from "./lane-manifest.js";
+import { laneRecordDir, startedLaneEntry } from "./lane-manifest.js";
 import { readDeliveredFeatures } from "./sprint-delivery.js";
 import { ARTIFACT_ROOT, findFeatureDir } from "../config/consort-paths.js";
 
@@ -37,6 +38,8 @@ export interface FeatureResetPlan {
   /** Git branches of this feature with no Lakebase branch left (deleted git-only). */
   gitOnlyBranches: string[];
   laneMirror?: string;
+  /** The feature's lane manifest entry has run state to return to `pending`. */
+  laneEntry?: true;
 }
 
 /** The sprints that record this feature as delivered. */
@@ -110,6 +113,7 @@ export function planFeatureReset(args: {
     pairedBranches,
     gitOnlyBranches: [...new Set(gitOnlyBranches)],
     ...(existsSync(mirror) ? { laneMirror: mirror } : {}),
+    ...(startedLaneEntry(projectDir, featureId) ? { laneEntry: true as const } : {}),
   };
 }
 
@@ -140,7 +144,10 @@ export interface FeatureResetDeps {
   deletePaired: (branch: string) => Promise<string[]>;
   /** Lakebase only (an ephemeral branch with no git side). */
   deleteLakebase: (branch: string) => Promise<void>;
+  /** Git only, local + remote (its Lakebase branch is already gone). */
+  deleteGit: (branch: string) => void;
   removeMirror: (path: string) => void;
+  resetLaneEntry: (featureId: string) => void;
 }
 
 /** Perform a planned reset. Each step is attempted; failures are returned, never thrown. */
@@ -165,7 +172,8 @@ export async function executeFeatureReset(plan: FeatureResetPlan, deps: FeatureR
       () => (plan.pairedBranches.includes(b) ? deps.deletePaired(b) : deps.deleteLakebase(b)),
     );
   }
-  for (const b of plan.gitOnlyBranches) await attempt(`deleted git branch ${b}`, () => deps.deletePaired(b));
+  for (const b of plan.gitOnlyBranches) await attempt(`deleted git branch ${b}`, () => deps.deleteGit(b));
   if (plan.laneMirror) await attempt(`removed lane mirror ${plan.laneMirror}`, () => deps.removeMirror(plan.laneMirror as string));
+  if (plan.laneEntry) await attempt(`returned ${plan.featureId}'s lane to pending`, () => deps.resetLaneEntry(plan.featureId));
   return { done, failed };
 }

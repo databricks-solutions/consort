@@ -55,3 +55,11 @@ export function claimedBranchPrep(scmState: string | undefined): { checkout: boo
   const merged = scmState === "merged";
   return { checkout: !merged, dbPrep: !merged };
 }
+
+/** Does the sprint loop claim a feature in the MAIN checkout before driving it? Only on the headless
+ *  path, which drives in the main worktree. An interactive sprint drives each feature in its persistent
+ *  lane, and the lane claims inside its own worktree: a main-checkout claim checks the feature branch
+ *  out in main, so the lane's `git worktree add <path> <branch>` is refused ("already checked out"). */
+export function sprintClaimsInMainCheckout(interactive: boolean): boolean {
+  return !interactive;
+}

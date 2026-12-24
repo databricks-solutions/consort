@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.63] - 2026-12-24
+
+**An interactive `/sprint` lanes its features again.** Found on a fresh Action Tracker run. Still requires
+`@databricks-solutions/lakebase-scm-utils` 0.3.22.
+
+### Fixed
+- **An interactive serial sprint failed every feature at its lane.** The sprint loop claimed each feature in the
+  main checkout before driving it, which checked the feature branch out there; the feature's persistent lane then
+  ran `git worktree add <path> <branch>` on that same branch and git refused, so the sprint raised to HIL on its
+  first feature on every run ("Command failed: git worktree add … feature-f1-meetings"). On the interactive path
+  the lane now owns the claim (it creates the branch in its own worktree) and the main checkout stays on its tier;
+  a headless sprint still claims in the main checkout, where it drives.
+- **`consort-reset-feature` left the feature's lane reading its last failure.** It now returns the feature's lane
+  manifest entry to `pending`, so the dashboard shows the feature as not started instead of its old error.
+- **`consort-reset-feature` failed on a git branch whose Lakebase branch was already gone** (for example after
+  `lakebase-scm-abandon-feature`): it sent the branch through the paired delete, which failed on the missing
+  Lakebase side. A git-only branch is now deleted with git alone, local and remote.
+
 ## [0.4.62] - 2026-12-23
 
 **Dashboard fixes for serial sprints and shipped features.** Found on a fresh 0.4.61 StockFlow run. No kit
