@@ -18,7 +18,7 @@ jobs:
   github-auth-grep-guard:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Forbid direct GitHub token minting outside scripts/github/auth.ts
         run: |
