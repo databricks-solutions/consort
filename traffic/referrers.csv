@@ -1056,3 +1056,9 @@ snapshot_date,referrer,count,uniques
 "2027-01-01","kevin-hartman.io",12,1
 "2027-01-01","lakebase-cookbook.com",1,1
 "2027-01-01","teams.public.onecdn.static.microsoft",6,5
+"2027-01-02","Google",33,26
+"2027-01-02","arxiv.org",1,1
+"2027-01-02","github.com",21,15
+"2027-01-02","kevin-hartman.io",13,1
+"2027-01-02","lakebase-cookbook.com",1,1
+"2027-01-02","teams.public.onecdn.static.microsoft",1,1
